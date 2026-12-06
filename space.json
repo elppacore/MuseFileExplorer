@@ -1,0 +1,9 @@
+{
+  "description": "A backend version of the user's file browser (檔案瀏覽器) with the same UI, so edits, deletes, moves and uploads actually change the real files on disk, with logging, linting and validation.",
+  "entry": "client/dist/index.html",
+  "managedCronJobs": [],
+  "name": "FileExplorer",
+  "platformVersion": 31,
+  "runtime": "typescript",
+  "slug": "dang-an-liu-lan-qi-hou-duan-ban"
+}
