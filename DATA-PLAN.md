@@ -5,6 +5,7 @@
 - `檔案瀏覽器預設在目錄 不要開agents.md` (prior user statement; the new browser also opens on the directory listing and never auto-opens a file)
 - MEMORY.md facts: the browser must show the complete home directory including SOUL/USER/MEMORY/IDENTITY Markdown files and edit them; left menu shows only folders with small add-folder/add-file/upload buttons at top; Markdown editor is full-page, opens in preview mode, toggle button labelled 編輯/預覽; editor toolbar is one row: 關閉, 儲存, preview/edit toggle, then a ☰ menu with 尋找/自動換行/行號/下載; 儲存 stays blue/enabled in both modes when there are unsaved changes; closing with unsaved changes prompts 存檔/不存檔/取消; editor text is 16px; the user asked whether edits could change the real files on disk by adding a backend — this build is exactly that.
 - Builder-discovered: the current browser is the static artifact `dang-an-liu-lan-qi` (single index.html, in-memory tree). Its full HTML/CSS/JS was read and is the UI/behaviour spec ported into the React client.
+- `新增資料夾和新增檔案合併 / 新增檔案要能自己改副檔名` (user edit request, 2026-12-09, with a screenshot circling the two separate drawer entries): the drawer's 新增資料夾 and 新增檔案 entries (and the background context menu's pair) are merged into one 「新增」 entry opening a single dialog with a 資料夾／檔案 toggle; the file extension is a free-text field (preset .txt/.md/.json chips remain as shortcuts), a name typed with its own extension is used as-is, and the dialog previews the final file name before creating.
 
 ## Tested sources
 ### Runtime privileged-function mechanism (real disk access from actions)

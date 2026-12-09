@@ -3,7 +3,7 @@
   "entry": "client/dist/index.html",
   "managedCronJobs": [],
   "name": "FileExplorer",
-  "platformVersion": 31,
+  "platformVersion": 33,
   "runtime": "typescript",
   "slug": "dang-an-liu-lan-qi-hou-duan-ban"
 }

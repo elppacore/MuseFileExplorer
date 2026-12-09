@@ -35,10 +35,29 @@ type LintIssue,
 } from "./lib";
 
 type FormState =
-  | { mode: "folder" }
-  | { mode: "file"; ext: string }
+  | { mode: "create"; kind: "folder" | "file" }
   | { mode: "rename"; target: string }
   | null;
+
+/** Normalize a user-typed extension: "" stays "", "csv"/".csv" → ".csv",
+ *  anything with other characters is invalid (null). */
+function normalizeExt(raw: string): string | null {
+  const t = raw.trim().replace(/^\.+/, "");
+  if (t === "") return "";
+  return /^[a-z0-9]+$/i.test(t) ? `.${t}` : null;
+}
+
+/** Final file name for the create dialog: a name that already carries an
+ *  extension is used as typed; otherwise the (editable) extension field
+ *  is appended. Null when the extension field is invalid. */
+function composedFileName(raw: string, extRaw: string): string | null {
+  const name = raw.trim();
+  if (!name) return null;
+  if (/\.[a-z0-9]+$/i.test(name)) return name;
+  const ext = normalizeExt(extRaw);
+  if (ext === null) return null;
+  return name + ext;
+}
 
 interface CtxState {
   x: number;
@@ -73,7 +92,6 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerCollapsed, setDrawerCollapsed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [fileMenuOpen, setFileMenuOpen] = useState(false);
 
   const [form, setForm] = useState<FormState>(null);
   const [formName, setFormName] = useState("");
@@ -295,12 +313,19 @@ export function App() {
       return;
     }
     let name = raw;
-    if (form.mode === "file" && !/\.[a-z0-9]+$/i.test(name)) name += formExt;
+    if (form.mode === "create" && form.kind === "file") {
+      const composed = composedFileName(raw, formExt);
+      if (composed === null) {
+        setFormError("副檔名不合法，只能用英文字母和數字（例如 .csv）");
+        return;
+      }
+      name = composed;
+    }
     if (entries.some((en) => en.name === name)) {
       setFormError("已經有同名的了");
       return;
     }
-    const kind = form.mode === "folder" ? "folder" : "file";
+    const kind = form.mode === "create" && form.kind === "folder" ? "folder" : "file";
     createMutation.mutate(
       { dir: dirPath, name, kind },
       {
@@ -475,6 +500,13 @@ export function App() {
     if (!singleSel) return null;
     return entries.find((en) => joinPath(dirPath, en.name) === singleSel) ?? null;
   }, [singleSel, entries, dirPath]);
+
+  const openCreate = (kind: "folder" | "file") => {
+    setForm({ mode: "create", kind });
+    setFormName("");
+    setFormExt(".txt");
+    setFormError("");
+  };
 
   const openRename = (target: string) => {
     setForm({ mode: "rename", target });
@@ -681,21 +713,8 @@ export function App() {
       });
     } else {
       items.push({
-        label: "新增資料夾",
-        fn: () => {
-          setForm({ mode: "folder" });
-          setFormName("");
-          setFormError("");
-        },
-      });
-      items.push({
-        label: "新增檔案",
-        fn: () => {
-          setForm({ mode: "file", ext: ".txt" });
-          setFormExt(".txt");
-          setFormName("");
-          setFormError("");
-        },
+        label: "新增…",
+        fn: () => openCreate("folder"),
       });
       items.push({ label: "上傳", fn: () => fileInputRef.current?.click() });
       items.push({ sep: true });
@@ -761,43 +780,11 @@ export function App() {
             className="drawer-item"
             onClick={() => {
               closeDrawerMobile();
-              setForm({ mode: "folder" });
-              setFormName("");
-              setFormError("");
+              openCreate("folder");
             }}
           >
-            <span className="dic">＋</span> 新增資料夾
+            <span className="dic">＋</span> 新增
           </button>
-          <span className="filemenu drawer-filemenu">
-            <button
-              type="button"
-              className="drawer-item"
-              aria-haspopup="true"
-              aria-expanded={fileMenuOpen}
-              onClick={() => setFileMenuOpen((v) => !v)}
-            >
-              <span className="dic">＋</span> 新增檔案 <span className="car">▾</span>
-            </button>
-            <span className={`menu${fileMenuOpen ? " show" : ""}`}>
-              {FILE_EXTS.map((ext) => (
-                <button
-                  key={ext}
-                  type="button"
-                  onClick={() => {
-                    setFileMenuOpen(false);
-                    closeDrawerMobile();
-                    setForm({ mode: "file", ext });
-                    setFormExt(ext);
-                    setFormName("");
-                    setFormError("");
-                  }}
-                >
-                  {ext === ".md" ? "📝 Markdown" : ext === ".json" ? "🧾 JSON" : "📄 文字檔"}
-                  <span className="ext">{ext}</span>
-                </button>
-              ))}
-            </span>
-          </span>
           <button
             type="button"
             className="drawer-item"
@@ -1418,18 +1405,38 @@ export function App() {
           }}
         >
           <form className="sheet" onSubmit={submitForm}>
-            <h3>
-              {form.mode === "folder"
-                ? "新增資料夾"
-                : form.mode === "file"
-                  ? "新增檔案"
-                  : "重新命名"}
-            </h3>
+            <h3>{form.mode === "create" ? "新增" : "重新命名"}</h3>
             <p>
               {form.mode === "rename"
                 ? displayPath(form.target)
                 : `建立在 ${displayPath(dirPath)}`}
             </p>
+            {form.mode === "create" && (
+              <div className="kind-toggle" role="group" aria-label="新增類型">
+                <button
+                  type="button"
+                  className={form.kind === "folder" ? "on" : ""}
+                  aria-pressed={form.kind === "folder"}
+                  onClick={() => {
+                    setForm({ mode: "create", kind: "folder" });
+                    setFormError("");
+                  }}
+                >
+                  📁 資料夾
+                </button>
+                <button
+                  type="button"
+                  className={form.kind === "file" ? "on" : ""}
+                  aria-pressed={form.kind === "file"}
+                  onClick={() => {
+                    setForm({ mode: "create", kind: "file" });
+                    setFormError("");
+                  }}
+                >
+                  📄 檔案
+                </button>
+              </div>
+            )}
             <input
               {...FIELDS.createEntry.name}
               type="text"
@@ -1438,10 +1445,10 @@ export function App() {
               aria-label="名稱"
               autoFocus
               placeholder={
-                form.mode === "folder"
+                form.mode === "create" && form.kind === "folder"
                   ? "新資料夾名稱"
-                  : form.mode === "file"
-                    ? "新檔案名稱（不含副檔名）"
+                  : form.mode === "create"
+                    ? "新檔案名稱"
                     : "名稱"
               }
               value={formName}
@@ -1450,19 +1457,48 @@ export function App() {
                 setFormError("");
               }}
             />
-            {form.mode === "file" && (
-              <span className="extchips show" style={{ marginTop: 10 }}>
-                {FILE_EXTS.map((ext) => (
-                  <button
-                    key={ext}
-                    type="button"
-                    className={`chip${formExt === ext ? " on" : ""}`}
-                    onClick={() => setFormExt(ext)}
-                  >
-                    {ext}
-                  </button>
-                ))}
-              </span>
+            {form.mode === "create" && form.kind === "file" && (
+              <>
+                <div className="ext-row">
+                  <label htmlFor="createExtInput">副檔名</label>
+                  <input
+                    id="createExtInput"
+                    type="text"
+                    className="ext-input"
+                    autoComplete="off"
+                    placeholder=".txt"
+                    value={formExt}
+                    onChange={(e) => {
+                      setFormExt(e.target.value);
+                      setFormError("");
+                    }}
+                  />
+                  <span className="extchips show">
+                    {FILE_EXTS.map((ext) => (
+                      <button
+                        key={ext}
+                        type="button"
+                        className={`chip${formExt === ext ? " on" : ""}`}
+                        onClick={() => {
+                          setFormExt(ext);
+                          setFormError("");
+                        }}
+                      >
+                        {ext}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+                <p className="ext-hint">
+                  副檔名可以自己改，例如 .csv、.html；也可以直接在名稱裡打完整副檔名。
+                </p>
+                {formName.trim() !== "" && (
+                  <p className="final-name">
+                    將建立：
+                    {composedFileName(formName, formExt) ?? "（副檔名不合法）"}
+                  </p>
+                )}
+              </>
             )}
             {formError && <span className="form-error">{formError}</span>}
             <div className="sheet-actions">

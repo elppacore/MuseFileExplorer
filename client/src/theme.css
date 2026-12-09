@@ -34,6 +34,7 @@
   --hover: #f5f5f5;
   --sel: #e3f2fd;
   --accent: #2196f3;
+  --on-accent: #ffffff;
   --accent-deep: #1565c0;
   --danger: #d93025;
   --warn: #b25e00;
@@ -205,12 +206,12 @@ select, input, textarea { font-family: inherit; }
   height: 34px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line);
   background: #fff; font-family: "IBM Plex Mono", monospace; font-size: 13px;
 }
-.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn {
   height: 40px; padding: 0 18px; border-radius: 8px; border: 1px solid var(--line);
   background: #fff; font-size: 14px; font-weight: 500; white-space: nowrap;
 }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .form-error { display: block; width: 100%; margin-top: 8px; font-size: 13px; color: var(--danger); }
 
 /* ── list ── */
@@ -340,7 +341,28 @@ select, input, textarea { font-family: inherit; }
 .sheet-actions button { flex: 1; height: 44px; border-radius: 8px; font-size: 15px; font-weight: 700; }
 .btn-danger { background: var(--danger); color: #fff; border: none; }
 .btn-ghost { background: var(--chip); border: none; }
-.btn-edit { background: var(--accent) !important; color: #fff !important; }
+.btn-edit { background: var(--accent) !important; color: var(--on-accent) !important; }
+
+/* ── merged create dialog: folder/file toggle + editable extension ── */
+.kind-toggle { display: flex; gap: 6px; margin: 2px 0 12px; }
+.kind-toggle button {
+  flex: 1; height: 40px; border-radius: 8px; border: 1px solid var(--line);
+  background: #fff; font-size: 14.5px; font-weight: 600; color: var(--text);
+}
+.kind-toggle button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.ext-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.ext-row label { font-size: 13.5px; color: var(--muted); flex: none; }
+.ext-input {
+  width: 92px; height: 36px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--input); color: var(--text);
+  font-family: "IBM Plex Mono", monospace; font-size: 14px; outline: none;
+}
+.ext-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--sel); }
+.ext-hint { margin-top: 8px !important; font-size: 12.5px; }
+.final-name {
+  margin-top: 2px !important; font-family: "IBM Plex Mono", monospace;
+  font-size: 12.5px; color: var(--accent-deep); word-break: break-all;
+}
 
 /* ── full-page preview / editor / log ── */
 .overlay.fullpage { padding: 0; align-items: stretch; justify-content: stretch; background: #fff; z-index: 100; }
