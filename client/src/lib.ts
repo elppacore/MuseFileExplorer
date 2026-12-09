@@ -3,6 +3,7 @@
 // (static) file browser so previews look the same.
 
 import type { api, ApiResponse } from "./api";
+import { translate, localeOf, type Lang } from "./i18n";
 
 export type Entry = ApiResponse<typeof api, "listDir">["entries"][number];
 export type ReadFileResult = ApiResponse<typeof api, "readFile">;
@@ -14,23 +15,30 @@ export function extOf(name: string): string {
   return m && m[1] ? m[1].toLowerCase() : "";
 }
 
-export function kindOf(e: Pick<Entry, "name" | "type">): string {
-  if (e.type === "folder") return "資料夾";
+export function kindOf(
+  e: Pick<Entry, "name" | "type">,
+  lang: Lang = "zh-TW",
+): string {
+  if (e.type === "folder") return translate(lang, "folderKind");
   const ext = extOf(e.name);
-  return ext ? `.${ext}` : "檔案";
+  return ext ? `.${ext}` : translate(lang, "fileKind");
 }
 
-export function iconFor(name: string, type: "file" | "folder"): string {
-  if (type === "folder") return "📁";
+export type { FileIconKind } from "./icons";
+import type { FileIconKind } from "./icons";
+
+/** Which Mac-style file icon (see client/src/icons.tsx) an entry gets. */
+export function iconKindFor(name: string, type: "file" | "folder"): FileIconKind {
+  if (type === "folder") return "folder";
   const e = extOf(name);
-  if (/^(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(e)) return "🖼️";
-  if (e === "md" || e === "markdown") return "📝";
-  if (e === "json" || e === "js" || e === "ts") return "🧾";
-  if (/^(zip|rar|7z|tar|gz)$/.test(e)) return "🗜️";
-  if (/^(mp3|wav|m4a|flac)$/.test(e)) return "🎵";
-  if (/^(mp4|mov|webm)$/.test(e)) return "🎬";
-  if (e === "pdf") return "📕";
-  return "📄";
+  if (/^(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(e)) return "image";
+  if (e === "md" || e === "markdown") return "text";
+  if (/^(json|js|mjs|cjs|ts|tsx|jsx|html|htm|css|xml|yml|yaml|toml|sh|py|rb)$/.test(e)) return "code";
+  if (/^(zip|rar|7z|tar|gz)$/.test(e)) return "archive";
+  if (/^(mp3|wav|m4a|flac|ogg)$/.test(e)) return "audio";
+  if (/^(mp4|mov|webm|mkv)$/.test(e)) return "video";
+  if (e === "pdf") return "pdf";
+  return "file";
 }
 
 export const EDITABLE_EXTS = [
@@ -55,9 +63,9 @@ export function fmtSize(b: number): string {
   return `${(b / 1073741824).toFixed(2)} GB`;
 }
 
-export function fmtDateTime(iso: string): string {
+export function fmtDateTime(iso: string, lang: Lang = "zh-TW"): string {
   const d = new Date(iso);
-  return new Intl.DateTimeFormat("zh-TW", {
+  return new Intl.DateTimeFormat(localeOf(lang), {
     month: "numeric",
     day: "numeric",
     hour: "2-digit",
@@ -80,8 +88,9 @@ export function baseName(p: string): string {
   return i === -1 ? p : p.slice(i + 1);
 }
 
-export function displayPath(p: string): string {
-  return p === "" ? "主目錄" : `主目錄/${p}`;
+export function displayPath(p: string, lang: Lang = "zh-TW"): string {
+  const home = translate(lang, "home");
+  return p === "" ? home : `${home}/${p}`;
 }
 
 /* ── Markdown rendering (ported from the original browser) ── */

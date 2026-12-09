@@ -6,6 +6,8 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+import { useLanguage } from "./i18n";
+import { MacIcons, FileIcon } from "./icons";
 import {
 displayPath,
 downloadBase64,
@@ -13,7 +15,7 @@ downloadText,
 errText,
 fmtDateTime,
 fmtSize,
-iconFor,
+iconKindFor,
 isEditableName,
 isMarkdownName,
 kindOf,
@@ -32,6 +34,7 @@ interface PreviewProps {
 }
 
 export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: PreviewProps) {
+  const { lang, t } = useLanguage();
   const name = entry.name;
   const isFolder = entry.type === "folder";
   const isMd = !isFolder && isMarkdownName(name);
@@ -54,14 +57,14 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
     mutationFn: () => api.validateFile({ path }),
     onSuccess: (res) => {
       if (!res.isText) {
-        setValidateNote("這個檔案不是文字檔，無法驗證。");
+        setValidateNote(t("notTextValidate"));
         setIssues(null);
         return;
       }
       setValidateNote("");
       setIssues(res.issues);
     },
-    onError: (e) => notify(`驗證失敗：${errText(e)}`),
+    onError: (e) => notify(t("failValidate", { msg: errText(e) })),
   });
 
   const data = fileQuery.data;
@@ -84,42 +87,42 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
       <div className="page">
         <div className="page-head">
           <h3>{name}</h3>
-          <p>{displayPath(path)}</p>
+          <p>{displayPath(path, lang)}</p>
         </div>
         <div className="page-body pvbody">
           {isFolder && (
             <>
               <div className="pvinfo">
                 <div>
-                  <span>種類</span>
-                  <span>資料夾</span>
+                  <span>{t("kindLabel")}</span>
+                  <span>{t("folderKind")}</span>
                 </div>
                 <div>
-                  <span>項目</span>
-                  <span>{entry.childCount} 個</span>
+                  <span>{t("itemsLabel")}</span>
+                  <span>{t("previewItems", { count: entry.childCount })}</span>
                 </div>
                 <div>
-                  <span>修改時間</span>
-                  <span>{fmtDateTime(entry.mtime)}</span>
+                  <span>{t("modifiedLabel")}</span>
+                  <span>{fmtDateTime(entry.mtime, lang)}</span>
                 </div>
               </div>
               {dirQuery.data && dirQuery.data.entries.length > 0 && (
                 <div className="pvkids">
                   {dirQuery.data.entries.map((ch) => (
                     <div key={ch.name}>
-                      <span>{iconFor(ch.name, ch.type)}</span>
+                      <span className="pvkid-ic"><FileIcon kind={iconKindFor(ch.name, ch.type)} size={19} /></span>
                       <span>{ch.name}</span>
                     </div>
                   ))}
                 </div>
               )}
-              {dirQuery.isPending && <div className="empty">載入中…</div>}
+              {dirQuery.isPending && <div className="empty">{t("loading")}</div>}
             </>
           )}
 
-          {!isFolder && fileQuery.isPending && <div className="empty">載入中…</div>}
+          {!isFolder && fileQuery.isPending && <div className="empty">{t("loading")}</div>}
           {!isFolder && fileQuery.isError && (
-            <div className="empty">讀取失敗：{errText(fileQuery.error)}</div>
+            <div className="empty">{t("loadFailed", { msg: errText(fileQuery.error) })}</div>
           )}
 
           {!isFolder && data?.kind === "image" && data.dataBase64 && (
@@ -140,21 +143,21 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
                   className={mdMode === "read" ? "on" : ""}
                   onClick={() => setMdMode("read")}
                 >
-                  排版閱讀
+                  {t("formattedRead")}
                 </button>
                 <button
                   type="button"
                   className={mdMode === "raw" ? "on" : ""}
                   onClick={() => setMdMode("raw")}
                 >
-                  原始文字
+                  {t("rawText")}
                 </button>
                 <button
                   type="button"
                   className="edit-action"
                   onClick={() => onEdit(path)}
                 >
-                  ✎ 編輯
+                  {MacIcons.pencil} {t("edit")}
                 </button>
               </div>
               {mdMode === "read" ? (
@@ -179,7 +182,7 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
                     style={{ marginLeft: 0 }}
                     onClick={() => onEdit(path)}
                   >
-                    ✎ 編輯這個檔案
+                    {MacIcons.pencil} {t("editFile")}
                   </button>
                 </div>
               )}
@@ -190,11 +193,11 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
 
           {!isFolder && data?.kind === "binary" && (
             <>
-              <div style={{ textAlign: "center", fontSize: 56, padding: "14px 0 4px" }}>
-                {iconFor(name, "file")}
+              <div style={{ textAlign: "center", padding: "14px 0 4px", display: "flex", justifyContent: "center" }}>
+                <FileIcon kind={iconKindFor(name, "file")} size={64} />
               </div>
               <p style={{ textAlign: "center", color: "var(--muted)", fontSize: 13.5 }}>
-                這個檔案不能在這裡預覽。
+                {t("cannotPreview")}
               </p>
               <InfoBlock entry={entry} path={path} />
             </>
@@ -205,18 +208,18 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
           )}
           {issues != null && (
             <div style={{ marginTop: 16 }}>
-              <h4 style={{ margin: "0 0 4px", fontSize: 15 }}>驗證結果</h4>
+              <h4 style={{ margin: "0 0 4px", fontSize: 15 }}>{t("validateResult")}</h4>
               {issues.length === 0 ? (
-                <div className="validate-ok">✓ 驗證通過，沒有問題</div>
+                <div className="validate-ok">{MacIcons.checkmarkBig}{t("validateOkFull")}</div>
               ) : (
                 <div className="issues">
                   {issues.map((issue, i) => (
                     <div key={i} className="issue">
                       <span className={`sev ${issue.severity}`}>
-                        {issue.severity === "error" ? "錯誤" : issue.severity === "warning" ? "警告" : "提示"}
+                        {issue.severity === "error" ? t("sevError") : issue.severity === "warning" ? t("sevWarning") : t("sevInfo")}
                       </span>
                       <span className="imsg">{issue.message}</span>
-                      <span className="iline">第 {issue.line} 行</span>
+                      <span className="iline">{t("lineLabel", { line: issue.line })}</span>
                     </div>
                   ))}
                 </div>
@@ -227,12 +230,12 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
         <div className="page-foot">
           {isFolder && (
             <button type="button" className="btn-ghost" onClick={() => onOpenFolder(path)}>
-              開啟
+              {t("open")}
             </button>
           )}
           {canEdit && (
             <button type="button" className="btn-ghost btn-edit" onClick={() => onEdit(path)}>
-              ✎ 編輯
+              {MacIcons.pencil} {t("edit")}
             </button>
           )}
           {canValidate && (
@@ -242,16 +245,16 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
               disabled={validateMutation.isPending}
               onClick={() => validateMutation.mutate()}
             >
-              驗證
+              {t("validate")}
             </button>
           )}
           {canDownload && (
             <button type="button" className="btn-ghost" onClick={doDownload}>
-              下載
+              {t("download")}
             </button>
           )}
           <button type="button" className="btn-ghost" onClick={onClose}>
-            關閉
+            {t("close")}
           </button>
         </div>
       </div>
@@ -260,23 +263,24 @@ export function Preview({ path, entry, onClose, onOpenFolder, onEdit, notify }: 
 }
 
 function InfoBlock({ entry, path }: { entry: Entry; path: string }) {
+  const { lang, t } = useLanguage();
   return (
     <div className="pvinfo">
       <div>
-        <span>種類</span>
-        <span>{kindOf(entry)}</span>
+        <span>{t("kindLabel")}</span>
+        <span>{kindOf(entry, lang)}</span>
       </div>
       <div>
-        <span>大小</span>
+        <span>{t("sizeLabel")}</span>
         <span>{fmtSize(entry.size)}</span>
       </div>
       <div>
-        <span>修改時間</span>
-        <span>{fmtDateTime(entry.mtime)}</span>
+        <span>{t("modifiedLabel")}</span>
+        <span>{fmtDateTime(entry.mtime, lang)}</span>
       </div>
       <div>
-        <span>位置</span>
-        <span>{displayPath(path.split("/").slice(0, -1).join("/"))}</span>
+        <span>{t("locationLabel")}</span>
+        <span>{displayPath(path.split("/").slice(0, -1).join("/"), lang)}</span>
       </div>
     </div>
   );

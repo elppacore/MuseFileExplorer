@@ -2,24 +2,28 @@
 // validation run the backend recorded, newest first. Stored server-side
 // in the artifact's database (op_log table).
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { errText, fmtDateTime } from "./lib";
+import { useLanguage, type StringKey } from "./i18n";
+import { MacIcons } from "./icons";
 
-const OP_LABEL: Record<string, { label: string; icon: string }> = {
-  create: { label: "建立", icon: "＋" },
-  save: { label: "儲存", icon: "💾" },
-  rename: { label: "重新命名", icon: "✎" },
-  move: { label: "移動", icon: "➡️" },
-  copy: { label: "複製", icon: "⧉" },
-  delete: { label: "刪除", icon: "🗑️" },
-  restore: { label: "還原", icon: "↩️" },
-  upload: { label: "上傳", icon: "⬆" },
-  validate: { label: "驗證", icon: "✓" },
+const OP_LABEL: Record<string, { key: StringKey; icon: ReactNode }> = {
+  create: { key: "opCreate", icon: MacIcons.newFolder },
+  save: { key: "opSave", icon: MacIcons.save },
+  rename: { key: "opRename", icon: MacIcons.pencil },
+  move: { key: "opMove", icon: MacIcons.move },
+  copy: { key: "opCopy", icon: MacIcons.copy },
+  delete: { key: "opDelete", icon: MacIcons.trash },
+  purge: { key: "opPurge", icon: MacIcons.flame },
+  restore: { key: "opRestore", icon: MacIcons.undo },
+  upload: { key: "opUpload", icon: MacIcons.upload },
+  validate: { key: "opValidate", icon: MacIcons.checkmarkBig },
 };
 
 export function LogPanel({ onClose }: { onClose: () => void }) {
+  const { lang, t } = useLanguage();
   const queryClient = useQueryClient();
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
@@ -44,30 +48,30 @@ export function LogPanel({ onClose }: { onClose: () => void }) {
     <div className="overlay fullpage">
       <div className="page">
         <div className="page-head">
-          <h3>操作記錄</h3>
-          <p>後端記錄的檔案操作與驗證結果</p>
+          <h3>{t("opLogTitle")}</h3>
+          <p>{t("opLogSubtitle")}</p>
         </div>
         <div className="page-body">
-          {logQuery.isPending && <div className="empty">載入中…</div>}
+          {logQuery.isPending && <div className="empty">{t("loading")}</div>}
           {logQuery.isError && (
-            <div className="empty">讀取失敗：{errText(logQuery.error)}</div>
+            <div className="empty">{t("loadFailed", { msg: errText(logQuery.error) })}</div>
           )}
           {logQuery.data && rows.length === 0 && (
-            <div className="empty">尚無記錄</div>
+            <div className="empty">{t("noRecords")}</div>
           )}
           <div className="log-list">
             {rows.map((row) => {
-              const meta = OP_LABEL[row.op] ?? { label: row.op, icon: "•" };
+              const meta = OP_LABEL[row.op] ?? { key: null as StringKey | null, icon: MacIcons.dot };
               return (
                 <div key={row.id} className={`log-row${row.ok ? "" : " failed"}`}>
                   <span className="log-ic">{meta.icon}</span>
                   <div className="log-main">
                     <div className="log-top">
                       <span className="log-op">
-                        {meta.label}
-                        {row.ok ? "" : "（失敗）"}
+                        {meta.key ? t(meta.key) : row.op}
+                        {row.ok ? "" : t("failedSuffix")}
                       </span>
-                      <span className="log-time">{fmtDateTime(row.created_at)}</span>
+                      <span className="log-time">{fmtDateTime(row.created_at, lang)}</span>
                     </div>
                     <div className="log-path">{row.path}</div>
                     {row.detail && <div className="log-detail">{row.detail}</div>}
@@ -88,23 +92,23 @@ export function LogPanel({ onClose }: { onClose: () => void }) {
                   disabled={clearMutation.isPending}
                   onClick={() => clearMutation.mutate()}
                 >
-                  確定清除
+                  {t("confirmClear")}
                 </button>
                 <button
                   type="button"
                   className="btn-ghost"
                   onClick={() => setConfirmClear(false)}
                 >
-                  取消
+                  {t("cancel")}
                 </button>
               </>
             ) : (
               <button type="button" className="btn-ghost" onClick={() => setConfirmClear(true)}>
-                清除記錄
+                {t("clearLog")}
               </button>
             ))}
           <button type="button" className="btn-ghost" onClick={onClose}>
-            關閉
+            {t("close")}
           </button>
         </div>
       </div>

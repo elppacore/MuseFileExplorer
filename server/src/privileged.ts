@@ -123,6 +123,35 @@ export const FsContracts = definePrivilegedContracts({
     response: z.object({ name: z.string(), size: z.number() }),
     timeoutMs: 60000,
   },
+  listTrash: {
+    request: z.object({}),
+    response: z.object({
+      items: z.array(
+        z.object({
+          trash: z.string(),
+          name: z.string(),
+          from: z.string(),
+          type: z.enum(["file", "folder"]),
+          size: z.number(),
+          childCount: z.number(),
+          deletedAt: z.string(),
+        }),
+      ),
+    }),
+    timeoutMs: 30000,
+  },
+  purgeEntries: {
+    request: z.object({
+      trashNames: z.array(z.string().min(1).max(300)).min(1).max(200),
+    }),
+    response: z.object({ purged: z.number() }),
+    timeoutMs: 120000,
+  },
+  emptyTrash: {
+    request: z.object({}),
+    response: z.object({ purged: z.number() }),
+    timeoutMs: 120000,
+  },
 });
 
 type EntryShape = {
@@ -263,6 +292,61 @@ function uniqueName(existing: Set<string>, name: string, isFolder: boolean): str
     i++;
   }
   return cand;
+}
+
+/* ── trash metadata ──
+   The trash folder itself only stores entries under generated names
+   (`<stamp>-<i>-<base>`), which lose the original directory. A small
+   JSON sidecar inside the trash folder records, per trash name, the
+   original relative path and deletion time so the Trash view can show
+   where each item came from and restore it to the right place.
+   Entries trashed before this existed have no sidecar row; listTrash
+   falls back to the generated name's base + stamp. */
+
+type TrashMeta = Record<string, { from: string; deletedAt: string }>;
+
+function trashMetaPath(): string {
+  return path.join(ROOT, TRASH_DIR, ".trash-meta.json");
+}
+
+async function readTrashMeta(): Promise<TrashMeta> {
+  try {
+    const raw = await fsp.readFile(trashMetaPath(), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as TrashMeta;
+    }
+  } catch {
+    // missing or unreadable sidecar — treat as empty
+  }
+  return {};
+}
+
+async function writeTrashMeta(meta: TrashMeta): Promise<void> {
+  await fsp.mkdir(path.join(ROOT, TRASH_DIR), { recursive: true });
+  await fsp.writeFile(trashMetaPath(), JSON.stringify(meta), "utf8");
+}
+
+function validTrashName(trash: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._\- ]*$/.test(trash) || trash.includes("..")) {
+    fail("垃圾桶資料不合法");
+  }
+  return trash;
+}
+
+/** Base name recovered from a generated trash name `<stamp>-<i>-<base>`. */
+function baseFromTrashName(trash: string): string {
+  const m = trash.match(/^\d+-\d+-(.+)$/);
+  return m && m[1] ? m[1] : trash;
+}
+
+/** Deletion instant recovered from the stamp prefix, else null. */
+function deletedAtFromTrashName(trash: string): string | null {
+  const m = trash.match(/^(\d+)-/);
+  if (!m || !m[1]) return null;
+  const ms = Number(m[1]);
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  return new Date(ms).toISOString();
 }
 
 /* ── handlers ── */
@@ -479,6 +563,14 @@ export const FsHandlers = definePrivilegedHandlers(FsContracts, {
       items.push({ from: rel, trash: trashName });
       i++;
     }
+    if (items.length > 0) {
+      const meta = await readTrashMeta();
+      const deletedAt = new Date(stamp).toISOString();
+      for (const item of items) {
+        meta[item.trash] = { from: item.from, deletedAt };
+      }
+      await writeTrashMeta(meta).catch(() => {});
+    }
     return { items };
   },
 
@@ -490,7 +582,7 @@ export const FsHandlers = definePrivilegedHandlers(FsContracts, {
       }
       validName(item.name);
       const trashAbs = path.join(ROOT, TRASH_DIR, item.trash);
-      await statOrFail(trashAbs, "回收筒中的項目");
+      await statOrFail(trashAbs, "垃圾桶中的項目");
       const dirAbs = await resolveSafe(item.dir);
       const dst = await statOrFail(dirAbs, "目的地資料夾");
       if (!dst.isDirectory()) fail("目的地不是資料夾");
@@ -500,7 +592,89 @@ export const FsHandlers = definePrivilegedHandlers(FsContracts, {
       await moveOne(trashAbs, target);
       restored++;
     }
+    if (restored > 0) {
+      const meta = await readTrashMeta();
+      for (const item of items) delete meta[item.trash];
+      await writeTrashMeta(meta).catch(() => {});
+    }
     return { restored };
+  },
+
+  async listTrash() {
+    const trashAbs = path.join(ROOT, TRASH_DIR);
+    const names = await fsp.readdir(trashAbs).catch(() => [] as string[]);
+    const meta = await readTrashMeta();
+    type TrashItem = {
+      trash: string;
+      name: string;
+      from: string;
+      type: "file" | "folder";
+      size: number;
+      childCount: number;
+      deletedAt: string;
+    };
+    const items: TrashItem[] = [];
+    for (const trash of names) {
+      if (trash.startsWith(".")) continue;
+      const abs = path.join(trashAbs, trash);
+      const st = await fsp.lstat(abs).catch(() => null);
+      if (!st) continue;
+      const isDir = !st.isSymbolicLink() && st.isDirectory();
+      let childCount = 0;
+      if (isDir) {
+        const kids = await fsp.readdir(abs).catch(() => [] as string[]);
+        childCount = kids.length;
+      }
+      const known = meta[trash];
+      const name = known ? path.posix.basename(known.from) : baseFromTrashName(trash);
+      items.push({
+        trash,
+        name,
+        from: known ? known.from : name,
+        type: isDir ? "folder" : "file",
+        size: isDir ? 0 : st.size,
+        childCount,
+        deletedAt:
+          known?.deletedAt ??
+          deletedAtFromTrashName(trash) ??
+          st.mtime.toISOString(),
+      });
+    }
+    items.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+    return { items };
+  },
+
+  async purgeEntries({ trashNames }) {
+    const trashAbs = path.join(ROOT, TRASH_DIR);
+    let purged = 0;
+    for (const trash of trashNames) {
+      validTrashName(trash);
+      const abs = path.join(trashAbs, trash);
+      await statOrFail(abs, "垃圾桶中的項目");
+      await fsp.rm(abs, { recursive: true, force: true });
+      purged++;
+    }
+    if (purged > 0) {
+      const meta = await readTrashMeta();
+      for (const trash of trashNames) delete meta[trash];
+      await writeTrashMeta(meta).catch(() => {});
+    }
+    return { purged };
+  },
+
+  async emptyTrash() {
+    const trashAbs = path.join(ROOT, TRASH_DIR);
+    const names = await fsp.readdir(trashAbs).catch(() => [] as string[]);
+    let purged = 0;
+    for (const name of names) {
+      if (name.startsWith(".")) continue;
+      await fsp.rm(path.join(trashAbs, name), { recursive: true, force: true });
+      purged++;
+    }
+    if (purged > 0) {
+      await writeTrashMeta({}).catch(() => {});
+    }
+    return { purged };
   },
 
   async uploadFile({ dir, name, dataBase64 }) {

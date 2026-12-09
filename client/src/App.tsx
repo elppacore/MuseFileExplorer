@@ -1,5 +1,5 @@
 // 檔案瀏覽器（後端版）— the original browser's UI (FileBrowser-style
-// drawer, app bar, list/grid, context menu, full-page preview/editor)
+// drawer, app bar, list/grid, full-page preview/editor)
 // wired to real server actions: every operation hits the real files
 // on disk, is validated server-side, and is recorded in the log.
 
@@ -19,19 +19,21 @@ import { api } from "./api";
 import { Editor } from "./Editor";
 import { Preview } from "./Preview";
 import { LogPanel } from "./LogPanel";
+import { TrashPanel } from "./TrashPanel";
+import { LanguageProvider, useLanguage, LANG_OPTIONS, localeOf } from "./i18n";
+import { MacIcons, FileIcon } from "./icons";
 import {
 baseName,
 displayPath,
 errText,
 fileToBase64,
 fmtSize,
-iconFor,
+iconKindFor,
 isEditableName,
 joinPath,
 kindOf,
 parentPath,
 type Entry,
-type LintIssue,
 } from "./lib";
 
 type FormState =
@@ -59,23 +61,19 @@ function composedFileName(raw: string, extRaw: string): string | null {
   return name + ext;
 }
 
-interface CtxState {
-  x: number;
-  y: number;
-  target: string | null; // full path, or null for background menu
-}
-
-interface ValidateState {
-  path: string;
-  isText: boolean;
-  ok: boolean;
-  issues: LintIssue[];
-}
-
 const FILE_EXTS = [".txt", ".md", ".json"] as const;
 const FIELDS = actionFields<typeof Actions>();
 
 export function App() {
+  return (
+    <LanguageProvider>
+      <AppInner />
+    </LanguageProvider>
+  );
+}
+
+function AppInner() {
+  const { lang, setLang, t } = useLanguage();
   const queryClient = useQueryClient();
 
   const [dirPath, setDirPath] = useState("");
@@ -98,14 +96,13 @@ export function App() {
   const [formExt, setFormExt] = useState<string>(".txt");
   const [formError, setFormError] = useState("");
 
-  const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null);
   const [movePicker, setMovePicker] = useState<{ paths: string[]; mode: "move" | "copy" } | null>(null);
   const [pickerDir, setPickerDir] = useState("");
   const [deleteTargets, setDeleteTargets] = useState<string[] | null>(null);
   const [previewTarget, setPreviewTarget] = useState<{ path: string; entry: Entry } | null>(null);
   const [editorPath, setEditorPath] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
-  const [validateState, setValidateState] = useState<ValidateState | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [veil, setVeil] = useState(false);
 
@@ -114,23 +111,45 @@ export function App() {
   const dragPaths = useRef<string[] | null>(null);
   const dragCount = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const undoStack = useRef<Array<() => void>>([]);
+  // Undo/redo history: each entry carries both directions so 復原 and
+  // 重做 stay symmetric. A fresh undoable operation clears the redo stack.
+  const undoStack = useRef<Array<{ undo: () => void; redo?: () => void }>>([]);
+  const redoStack = useRef<Array<{ undo: () => void; redo?: () => void }>>([]);
+  const [, setHistTick] = useState(0);
+  const canUndo = undoStack.current.length > 0;
 
-  const notify = useCallback((text: string, undo?: () => void) => {
-    if (undo) undoStack.current.push(undo);
+  const notify = useCallback((text: string, undo?: () => void, redo?: () => void) => {
+    if (undo) {
+      undoStack.current.push({ undo, redo });
+      redoStack.current = [];
+      setHistTick((t) => t + 1);
+    }
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast({ id: Date.now(), text, undo });
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
 
   const doUndo = useCallback(() => {
-    const fn = undoStack.current.pop();
+    const entry = undoStack.current.pop();
     setToast(null);
-    if (fn) {
-      fn();
-      notify("已復原");
+    if (entry) {
+      if (entry.redo) redoStack.current.push(entry);
+      setHistTick((t) => t + 1);
+      entry.undo();
+      notify(t("undone"));
     }
-  }, [notify]);
+  }, [notify, t]);
+
+  const doRedo = useCallback(() => {
+    const entry = redoStack.current.pop();
+    setToast(null);
+    if (entry?.redo) {
+      undoStack.current.push(entry);
+      setHistTick((t) => t + 1);
+      entry.redo();
+      notify(t("redone"));
+    }
+  }, [notify, t]);
 
   /* ── data ── */
   const dirQuery = useQuery({
@@ -162,17 +181,17 @@ export function App() {
     const sorted = [...filtered].sort((a, b) => {
       if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
       if (sortBy === "kind") {
-        const k = kindOf(a).localeCompare(kindOf(b));
+        const k = kindOf(a, lang).localeCompare(kindOf(b, lang));
         if (k) return k;
       }
       if (sortBy === "size") {
         const k = a.size - b.size;
         if (k) return k;
       }
-      return a.name.localeCompare(b.name, "zh-Hant");
+      return a.name.localeCompare(b.name, localeOf(lang));
     });
     return sorted;
-  }, [entries, query, sortBy]);
+  }, [entries, query, sortBy, lang]);
 
   const rootFolders = useMemo(
     () => (rootQuery.data?.entries ?? []).filter((e) => e.type === "folder"),
@@ -218,27 +237,27 @@ export function App() {
 
   const crumbs = useMemo(() => {
     const segs = dirPath === "" ? [] : dirPath.split("/");
-    const out: { label: string; path: string }[] = [{ label: "主目錄", path: "" }];
+    const out: { label: string; path: string }[] = [{ label: t("home"), path: "" }];
     segs.forEach((seg, i) => {
       out.push({ label: seg, path: segs.slice(0, i + 1).join("/") });
     });
     return out;
-  }, [dirPath]);
+  }, [dirPath, t]);
 
   /* ── mutations ── */
   const fail = useCallback(
-    (what: string) => (e: unknown) => notify(`${what}失敗：${errText(e)}`),
-    [notify],
+    (key: "failCreate" | "failRename" | "failMove" | "failDelete" | "failRestore" | "failUpload") => (e: unknown) => notify(t(key, { msg: errText(e) })),
+    [notify, t],
   );
 
   const createMutation = useMutation({
     mutationFn: (args: { dir: string; name: string; kind: "file" | "folder" }) =>
       api.createEntry(args),
-    onError: fail("建立"),
+    onError: fail("failCreate"),
   });
   const renameMutation = useMutation({
     mutationFn: (args: { path: string; newName: string }) => api.renameEntry(args),
-    onError: fail("重新命名"),
+    onError: fail("failRename"),
   });
   const moveMutation = useMutation({
     mutationFn: (args: {
@@ -247,27 +266,22 @@ export function App() {
       mode: "move" | "copy";
       uniqueNames?: boolean;
     }) => api.moveEntries({ ...args, uniqueNames: args.uniqueNames ?? false }),
-    onError: fail("移動"),
+    onError: fail("failMove"),
   });
   const deleteMutation = useMutation({
     mutationFn: (paths: string[]) => api.deleteEntries({ paths }),
-    onError: fail("刪除"),
+    onError: fail("failDelete"),
   });
   const restoreMutation = useMutation({
     mutationFn: (items: { trash: string; dir: string; name: string }[]) =>
       api.restoreEntries({ items }),
-    onError: fail("還原"),
+    onError: fail("failRestore"),
   });
   const uploadMutation = useMutation({
     mutationFn: (args: { dir: string; name: string; dataBase64: string }) =>
       api.uploadFile(args),
-    onError: fail("上傳"),
+    onError: fail("failUpload"),
   });
-  const validateMutation = useMutation({
-    mutationFn: (path: string) => api.validateFile({ path }),
-    onError: fail("驗證"),
-  });
-
   /* ── operations ── */
   const openEntry = useCallback(
     (entry: Entry) => {
@@ -288,7 +302,7 @@ export function App() {
     if (!form) return;
     const raw = formName.trim();
     if (!raw) {
-      setFormError("請輸入名稱");
+      setFormError(t("errEnterName"));
       return;
     }
     if (form.mode === "rename") {
@@ -301,12 +315,21 @@ export function App() {
             setForm(null);
             setFormName("");
             invalidateDirs();
-            notify("已重新命名", () => {
-              renameMutation.mutate(
-                { path: joinPath(parentPath(target), raw), newName: oldName },
-                { onSuccess: invalidateDirs },
-              );
-            });
+            notify(
+              t("renamed"),
+              () => {
+                renameMutation.mutate(
+                  { path: joinPath(parentPath(target), raw), newName: oldName },
+                  { onSuccess: invalidateDirs },
+                );
+              },
+              () => {
+                renameMutation.mutate(
+                  { path: target, newName: raw },
+                  { onSuccess: invalidateDirs },
+                );
+              },
+            );
           },
         },
       );
@@ -316,13 +339,13 @@ export function App() {
     if (form.mode === "create" && form.kind === "file") {
       const composed = composedFileName(raw, formExt);
       if (composed === null) {
-        setFormError("副檔名不合法，只能用英文字母和數字（例如 .csv）");
+        setFormError(t("errExtInvalid"));
         return;
       }
       name = composed;
     }
     if (entries.some((en) => en.name === name)) {
-      setFormError("已經有同名的了");
+      setFormError(t("errDuplicate"));
       return;
     }
     const kind = form.mode === "create" && form.kind === "folder" ? "folder" : "file";
@@ -334,9 +357,18 @@ export function App() {
           setFormName("");
           invalidateDirs();
           const createdPath = joinPath(dirPath, name);
-          notify(`已新增 ${name}`, () => {
-            deleteMutation.mutate([createdPath], { onSuccess: invalidateDirs });
-          });
+          notify(
+            t("createdNamed", { name }),
+            () => {
+              deleteMutation.mutate([createdPath], { onSuccess: invalidateDirs });
+            },
+            () => {
+              createMutation.mutate(
+                { dir: dirPath, name, kind },
+                { onSuccess: invalidateDirs },
+              );
+            },
+          );
         },
       },
     );
@@ -351,17 +383,32 @@ export function App() {
         setSelected([]);
         invalidateDirs();
         const label =
-          targets.length === 1 ? baseName(targets[0] ?? "") : `${targets.length} 個項目`;
-        notify(`已刪除 ${label}`, () => {
-          restoreMutation.mutate(
-            res.items.map((it) => ({
-              trash: it.trash,
-              dir: parentPath(it.from),
-              name: baseName(it.from),
-            })),
-            { onSuccess: invalidateDirs },
-          );
-        });
+          targets.length === 1 ? baseName(targets[0] ?? "") : t("itemsCount", { count: targets.length });
+        // Trash locations change on every redo (a fresh delete produces
+        // fresh trash entries), so keep them in a mutable holder the
+        // undo closure reads at run time.
+        const cur = { items: res.items };
+        notify(
+          t("deletedLabel", { label }),
+          () => {
+            restoreMutation.mutate(
+              cur.items.map((it) => ({
+                trash: it.trash,
+                dir: parentPath(it.from),
+                name: baseName(it.from),
+              })),
+              { onSuccess: invalidateDirs },
+            );
+          },
+          () => {
+            deleteMutation.mutate(targets, {
+              onSuccess: (r2) => {
+                cur.items = r2.items;
+                invalidateDirs();
+              },
+            });
+          },
+        );
       },
     });
   };
@@ -381,10 +428,13 @@ export function App() {
             invalidateDirs();
             setSelected([]);
             if (mode === "move") {
-              notify(`已移到 ${displayPath(destDir)}`, () => {
+              // Final names at the destination can change per run, so
+              // keep them mutable: undo reads them, redo refreshes them.
+              const cur = { names: [...res.names] };
+              const moveBack = () => {
                 const byParent = new Map<string, string[]>();
                 origins.forEach((o, i) => {
-                  const finalName = res.names[i] ?? o.name;
+                  const finalName = cur.names[i] ?? o.name;
                   const list = byParent.get(o.parent) ?? [];
                   list.push(joinPath(destDir, finalName));
                   byParent.set(o.parent, list);
@@ -395,24 +445,52 @@ export function App() {
                     { onSuccess: invalidateDirs },
                   );
                 });
-              });
+              };
+              const moveFwd = () => {
+                moveMutation.mutate(
+                  { paths, destDir, mode: "move", uniqueNames },
+                  {
+                    onSuccess: (r2) => {
+                      cur.names = [...r2.names];
+                      invalidateDirs();
+                    },
+                  },
+                );
+              };
+              notify(t("movedTo", { path: displayPath(destDir, lang) }), moveBack, moveFwd);
             } else {
-              const copies = res.names.map((n) => joinPath(destDir, n));
-              notify(`已複製 ${paths.length} 個項目`, () => {
-                deleteMutation.mutate(copies, { onSuccess: invalidateDirs });
-              });
+              const cur = {
+                copies: res.names.map((n) => joinPath(destDir, n)),
+              };
+              notify(
+                t("copiedItems", { count: paths.length }),
+                () => {
+                  deleteMutation.mutate([...cur.copies], { onSuccess: invalidateDirs });
+                },
+                () => {
+                  moveMutation.mutate(
+                    { paths, destDir, mode: "copy", uniqueNames },
+                    {
+                      onSuccess: (r2) => {
+                        cur.copies = r2.names.map((n) => joinPath(destDir, n));
+                        invalidateDirs();
+                      },
+                    },
+                  );
+                },
+              );
             }
           },
         },
       );
     },
-    [deleteMutation, invalidateDirs, moveMutation, notify],
+    [deleteMutation, invalidateDirs, moveMutation, notify, t, lang],
   );
 
   const setClipboardFromSelection = (mode: "copy" | "cut") => {
     if (selected.length === 0) return;
     setClipboard({ mode, paths: [...selected] });
-    notify(mode === "copy" ? `已複製 ${selected.length} 個項目` : `已剪下 ${selected.length} 個項目`);
+    notify(mode === "copy" ? t("copiedClipboard", { count: selected.length }) : t("cutClipboard", { count: selected.length }));
   };
 
   const pasteInto = useCallback(
@@ -433,6 +511,7 @@ export function App() {
       const list = Array.from(files);
       if (list.length === 0) return;
       const uploadedPaths: string[] = [];
+      const payloads: { name: string; dataBase64: string }[] = [];
       for (const f of list) {
         try {
           const dataBase64 = await fileToBase64(f);
@@ -442,30 +521,38 @@ export function App() {
             dataBase64,
           });
           uploadedPaths.push(joinPath(destDir, res.name));
+          payloads.push({ name: res.name, dataBase64 });
         } catch {
           // per-file error already surfaced by the mutation onError
         }
       }
       invalidateDirs();
       if (uploadedPaths.length > 0) {
-        notify(`已上傳 ${uploadedPaths.length} 個檔案`, () => {
-          deleteMutation.mutate(uploadedPaths, { onSuccess: invalidateDirs });
-        });
+        notify(
+          t("uploadedFiles", { count: uploadedPaths.length }),
+          () => {
+            deleteMutation.mutate(uploadedPaths, { onSuccess: invalidateDirs });
+          },
+          () => {
+            void (async () => {
+              for (const pl of payloads) {
+                try {
+                  await uploadMutation.mutateAsync({
+                    dir: destDir,
+                    name: pl.name,
+                    dataBase64: pl.dataBase64,
+                  });
+                } catch {
+                  // per-file error already surfaced by the mutation onError
+                }
+              }
+              invalidateDirs();
+            })();
+          },
+        );
       }
     },
     [deleteMutation, invalidateDirs, notify, uploadMutation],
-  );
-
-  const runValidate = useCallback(
-    (path: string) => {
-      validateMutation.mutate(path, {
-        onSuccess: (res) => {
-          setValidateState({ path, isText: res.isText, ok: res.ok, issues: res.issues });
-          void queryClient.invalidateQueries({ queryKey: ["log"] });
-        },
-      });
-    },
-    [queryClient, validateMutation],
   );
 
   /* ── selection helpers ── */
@@ -532,7 +619,6 @@ export function App() {
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase() ?? "";
       const typing = tag === "input" || tag === "textarea" || tag === "select";
       if (e.key === "Escape") {
-        setCtxMenu(null);
         setMoreOpen(false);
         setDrawerOpen(false);
         if (previewTarget) setPreviewTarget(null);
@@ -541,7 +627,7 @@ export function App() {
         }
         return;
       }
-      if (typing || editorPath || logOpen) return;
+      if (typing || editorPath || logOpen || trashOpen) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "a") {
         e.preventDefault();
@@ -561,6 +647,12 @@ export function App() {
           e.preventDefault();
           pasteInto(dirPath);
         }
+      } else if (
+        mod &&
+        (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))
+      ) {
+        e.preventDefault();
+        doRedo();
       } else if (mod && e.key.toLowerCase() === "z") {
         e.preventDefault();
         doUndo();
@@ -606,7 +698,7 @@ export function App() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, selected, clipboard, dirPath, focusIdx, previewTarget, editorPath, logOpen]);
+  }, [visible, selected, clipboard, dirPath, focusIdx, previewTarget, editorPath, logOpen, trashOpen]);
 
   /* ── drag & drop ── */
   const onRowDragStart = (entry: Entry) => {
@@ -633,103 +725,10 @@ export function App() {
     dragPaths.current = null;
     if (!paths || paths.length === 0) return;
     if (paths.every((p) => parentPath(p) === destDir) && !(e.ctrlKey || e.altKey)) {
-      notify("已在這個資料夾");
+      notify(t("alreadyHere"));
       return;
     }
     doMoveOrCopy(paths, destDir, e.ctrlKey || e.altKey ? "copy" : "move", e.ctrlKey || e.altKey);
-  };
-
-  /* ── context menu ── */
-  interface CtxItem {
-    label?: string;
-    k?: string;
-    danger?: boolean;
-    disabled?: boolean;
-    sep?: boolean;
-    fn?: () => void;
-  }
-  const ctxItems = (): CtxItem[] => {
-    if (!ctxMenu) return [];
-    const items: CtxItem[] = [];
-    const target = ctxMenu.target;
-    if (target) {
-      const entry = entries.find((en) => joinPath(dirPath, en.name) === target);
-      const isFolder = entry?.type === "folder";
-      if (isFolder) {
-        items.push({ label: "開啟", fn: () => navigate(target) });
-      } else {
-        items.push({
-          label: "預覽",
-          fn: () => {
-            if (entry) setPreviewTarget({ path: target, entry });
-          },
-        });
-      }
-      if (entry && entry.type === "file" && isEditableName(entry.name)) {
-        items.push({ label: "✎ 編輯", k: "Enter / E", fn: () => setEditorPath(target) });
-      }
-      if (entry && entry.type === "file") {
-        items.push({ label: "驗證", fn: () => runValidate(target) });
-      }
-      items.push({
-        label: "重新命名",
-        k: "F2",
-        disabled: selected.length !== 1,
-        fn: () => {
-          if (singleSel) openRename(singleSel);
-        },
-      });
-      items.push({ sep: true });
-      items.push({ label: "複製", k: "Ctrl+C", disabled: selected.length === 0, fn: () => setClipboardFromSelection("copy") });
-      items.push({ label: "剪下", k: "Ctrl+X", disabled: selected.length === 0, fn: () => setClipboardFromSelection("cut") });
-      items.push({
-        label: "貼上",
-        k: "Ctrl+V",
-        disabled: !clipboard,
-        fn: () => pasteInto(isFolder ? target : dirPath),
-      });
-      items.push({
-        label: "複製一份",
-        disabled: selected.length === 0,
-        fn: () => doMoveOrCopy([...selected], dirPath, "copy", true),
-      });
-      items.push({ sep: true });
-      items.push({
-        label: "移動…",
-        disabled: selected.length === 0,
-        fn: () => openMovePicker([...selected], "move"),
-      });
-      items.push({
-        label: "複製到…",
-        disabled: selected.length === 0,
-        fn: () => openMovePicker([...selected], "copy"),
-      });
-      items.push({
-        label: "刪除",
-        k: "Del",
-        danger: true,
-        disabled: selected.length === 0,
-        fn: () => setDeleteTargets([...selected]),
-      });
-    } else {
-      items.push({
-        label: "新增…",
-        fn: () => openCreate("folder"),
-      });
-      items.push({ label: "上傳", fn: () => fileInputRef.current?.click() });
-      items.push({ sep: true });
-      items.push({
-        label: "貼上",
-        k: "Ctrl+V",
-        disabled: !clipboard,
-        fn: () => pasteInto(dirPath),
-      });
-    }
-    return items;
-  };
-
-  const openCtx = (x: number, y: number, target: string | null) => {
-    setCtxMenu({ x, y, target });
   };
 
   const isCutPath = (p: string) =>
@@ -762,42 +761,62 @@ export function App() {
       }}
     >
       {/* ── drawer ── */}
-      <aside className={`sidebar${drawerOpen ? " open" : ""}`} aria-label="導覽">
+      <aside className={`sidebar${drawerOpen ? " open" : ""}`} aria-label={t("nav")}>
         <div className="drawer-head">
-          <span className="drawer-title">檔案瀏覽器</span>
+          <span className="drawer-title">{t("appTitle")}</span>
           <button
             type="button"
             className="abtn drawer-close"
-            aria-label="關閉面板"
+            aria-label={t("closePanel")}
             onClick={() => setDrawerOpen(false)}
           >
-            ✕
+            {MacIcons.xmark}
           </button>
         </div>
-        <div className="drawer-top-actions" aria-label="建立與上傳">
+        <nav className="sidenav" aria-label={t("folderNav")}>
+          <div className="slabel">{t("tools")}</div>
+          <div className="lang-row">
+            <span className="sic" aria-hidden="true">{MacIcons.globe}</span>
+            <label className="lang-label" htmlFor="langSelect">
+              {t("language")}
+            </label>
+            <select
+              id="langSelect"
+              className="lang-select"
+              aria-label={t("languageLabel")}
+              value={lang}
+              onChange={(e) => setLang(e.target.value as typeof lang)}
+            >
+              {LANG_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <button
             type="button"
-            className="drawer-item"
+            className="snav-item"
             onClick={() => {
               closeDrawerMobile();
-              openCreate("folder");
+              setLogOpen(true);
             }}
           >
-            <span className="dic">＋</span> 新增
+            <span className="sic">{MacIcons.log}</span>
+            <span className="sname">{t("opLog")}</span>
           </button>
           <button
             type="button"
-            className="drawer-item"
+            className="snav-item"
             onClick={() => {
               closeDrawerMobile();
-              fileInputRef.current?.click();
+              setTrashOpen(true);
             }}
           >
-            <span className="dic">⬆</span> 上傳檔案
+            <span className="sic">{MacIcons.trash}</span>
+            <span className="sname">{t("trash")}</span>
           </button>
-        </div>
-        <nav className="sidenav" aria-label="資料夾">
-          <div className="slabel">瀏覽</div>
+          <div className="slabel">{t("browse")}</div>
           <button
             type="button"
             className={`snav-item${dirPath === "" ? " on" : ""}`}
@@ -806,8 +825,8 @@ export function App() {
               if (dirPath !== "") navigate("");
             }}
           >
-            <span className="sic">⌂</span>
-            <span className="sname">主目錄</span>
+            <span className="sic">{MacIcons.house}</span>
+            <span className="sname">{t("home")}</span>
           </button>
           {rootFolders.map((f) => (
             <button
@@ -819,22 +838,10 @@ export function App() {
                 navigate(f.name);
               }}
             >
-              <span className="sic">📁</span>
+              <span className="sic"><FileIcon kind="folder" size={21} /></span>
               <span className="sname">{f.name}</span>
             </button>
           ))}
-          <div className="slabel">工具</div>
-          <button
-            type="button"
-            className="snav-item"
-            onClick={() => {
-              closeDrawerMobile();
-              setLogOpen(true);
-            }}
-          >
-            <span className="sic">🗒️</span>
-            <span className="sname">操作記錄</span>
-          </button>
         </nav>
       </aside>
       <div
@@ -849,87 +856,159 @@ export function App() {
           <button
             type="button"
             className="abtn"
-            title="開啟選單"
-            aria-label="開啟選單"
+            title={t("openMenu")}
+            aria-label={t("openMenu")}
             onClick={() => {
               if (window.innerWidth > 760) setDrawerCollapsed((v) => !v);
               else setDrawerOpen((v) => !v);
             }}
           >
-            ☰
+            {MacIcons.menu}
           </button>
-          <div className="appbar-center">
-            <span className="search">
-              <input
-                type="search"
-                placeholder="搜尋檔案…"
-                aria-label="搜尋"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </span>
+          <span className="search appbar-search">
+            <span className="search-ic" aria-hidden="true">{MacIcons.search}</span>
+            <input
+              type="search"
+              placeholder={t("searchPlaceholder")}
+              aria-label={t("search")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </span>
+          <div className="appbar-center toolbar" role="toolbar" aria-label={t("toolbar")}>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("newFolder")}
+              aria-label={t("newFolder")}
+              onClick={() => openCreate("folder")}
+            >
+              {MacIcons.newFolder}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("upload")}
+              aria-label={t("upload")}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {MacIcons.upload}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("undo")}
+              aria-label={t("undo")}
+              disabled={!canUndo}
+              onClick={doUndo}
+            >
+              {MacIcons.undo}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("delete")}
+              aria-label={t("delete")}
+              disabled={selected.length === 0}
+              onClick={() => setDeleteTargets([...selected])}
+            >
+              {MacIcons.trash}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("copy")}
+              aria-label={t("copy")}
+              disabled={selected.length === 0}
+              onClick={() => setClipboardFromSelection("copy")}
+            >
+              {MacIcons.copy}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("cut")}
+              aria-label={t("cut")}
+              disabled={selected.length === 0}
+              onClick={() => setClipboardFromSelection("cut")}
+            >
+              {MacIcons.scissors}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("paste")}
+              aria-label={t("paste")}
+              disabled={!clipboard}
+              onClick={() => pasteInto(dirPath)}
+            >
+              {MacIcons.paste}
+            </button>
+            <button
+              type="button"
+              className="tbtn"
+              title={t("move")}
+              aria-label={t("move")}
+              disabled={selected.length === 0}
+              onClick={() => openMovePicker([...selected], "move")}
+            >
+              {MacIcons.move}
+            </button>
           </div>
           <div className="appbar-right">
-            <span className="seg" role="group" aria-label="檢視">
-              <button
-                type="button"
-                className={view === "list" ? "on" : ""}
-                title="列表檢視"
-                aria-label="列表檢視"
-                onClick={() => setView("list")}
+            <span className="seg" role="group" aria-label={t("viewSort")}>
+              <select
+                className="seg-view"
+                aria-label={t("view")}
+                title={t("view")}
+                value={view}
+                onChange={(e) => setView(e.target.value as typeof view)}
               >
-                ☰
-              </button>
-              <button
-                type="button"
-                className={view === "grid" ? "on" : ""}
-                title="圖示檢視"
-                aria-label="圖示檢視"
-                onClick={() => setView("grid")}
+                <option value="list">{t("viewList")}</option>
+                <option value="grid">{t("viewGrid")}</option>
+              </select>
+              <select
+                className="seg-sort"
+                aria-label={t("sort")}
+                title={t("sort")}
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               >
-                ▦
-              </button>
+                <option value="name">{t("sortName")}</option>
+                <option value="kind">{t("sortKind")}</option>
+                <option value="size">{t("sortSize")}</option>
+              </select>
             </span>
             <div className="more-wrap">
               <button
                 type="button"
                 className="abtn"
-                title="更多"
-                aria-label="更多選單"
+                title={t("more")}
+                aria-label={t("moreMenu")}
                 aria-haspopup="true"
                 onClick={(e) => {
                   e.stopPropagation();
                   setMoreOpen((v) => !v);
                 }}
               >
-                ⋮
+                {MacIcons.ellipsis}
               </button>
               {moreOpen && (
-                <div className="more-menu show" role="menu">
-                  <div className="more-label">
-                    {selected.length ? `已選 ${selected.length} 個項目` : "未選取項目"}
-                  </div>
+                <div
+                  className="more-menu show"
+                  role="menu"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <button
                     type="button"
                     className="more-item"
-                    disabled={!(singleEntry && singleEntry.type === "file" && isEditableName(singleEntry.name))}
+                    disabled={!singleEntry}
                     onClick={() => {
                       setMoreOpen(false);
-                      if (singleSel) setEditorPath(singleSel);
+                      if (singleEntry) openEntry(singleEntry);
                     }}
                   >
-                    ✎&nbsp; 編輯
-                  </button>
-                  <button
-                    type="button"
-                    className="more-item"
-                    disabled={!(singleEntry && singleEntry.type === "file")}
-                    onClick={() => {
-                      setMoreOpen(false);
-                      if (singleSel) runValidate(singleSel);
-                    }}
-                  >
-                    ✓&nbsp; 驗證
+                    {t("open")}
                   </button>
                   <button
                     type="button"
@@ -940,7 +1019,7 @@ export function App() {
                       if (singleSel) openRename(singleSel);
                     }}
                   >
-                    重新命名
+                    {t("rename")}
                   </button>
                   <hr />
                   <button
@@ -952,7 +1031,7 @@ export function App() {
                       setClipboardFromSelection("copy");
                     }}
                   >
-                    複製
+                    {t("copy")}
                   </button>
                   <button
                     type="button"
@@ -963,7 +1042,7 @@ export function App() {
                       setClipboardFromSelection("cut");
                     }}
                   >
-                    剪下
+                    {t("cut")}
                   </button>
                   <button
                     type="button"
@@ -974,7 +1053,7 @@ export function App() {
                       pasteInto(dirPath);
                     }}
                   >
-                    貼上
+                    {t("paste")}
                   </button>
                   <button
                     type="button"
@@ -985,7 +1064,7 @@ export function App() {
                       doMoveOrCopy([...selected], dirPath, "copy", true);
                     }}
                   >
-                    複製一份
+                    {t("duplicate")}
                   </button>
                   <hr />
                   <button
@@ -997,7 +1076,18 @@ export function App() {
                       openMovePicker([...selected], "move");
                     }}
                   >
-                    移動…
+                    {t("moveTo")}
+                  </button>
+                  <button
+                    type="button"
+                    className="more-item"
+                    disabled={selected.length === 0}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openMovePicker([...selected], "copy");
+                    }}
+                  >
+                    {t("copyTo")}
                   </button>
                   <button
                     type="button"
@@ -1008,32 +1098,8 @@ export function App() {
                       setDeleteTargets([...selected]);
                     }}
                   >
-                    刪除
+                    {t("delete")}
                   </button>
-                  <hr />
-                  <button
-                    type="button"
-                    className="more-item"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setLogOpen(true);
-                    }}
-                  >
-                    🗒️&nbsp; 操作記錄
-                  </button>
-                  <label className="more-sort">
-                    排序
-                    <select
-                      className="sortsel"
-                      aria-label="排序"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                    >
-                      <option value="name">名稱</option>
-                      <option value="kind">種類</option>
-                      <option value="size">大小</option>
-                    </select>
-                  </label>
                 </div>
               )}
             </div>
@@ -1041,10 +1107,10 @@ export function App() {
         </header>
 
         {/* ── path bar ── */}
-        <nav className="pathbar" aria-label="路徑">
+        <nav className="pathbar" aria-label={t("path")}>
           {crumbs.map((c, i) => (
             <span key={c.path} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-              {i > 0 && <span className="sep">›</span>}
+              {i > 0 && <span className="sep">{MacIcons.chevronRight}</span>}
               <button
                 type="button"
                 className={i === crumbs.length - 1 ? "cur" : ""}
@@ -1056,7 +1122,7 @@ export function App() {
                 onDrop={(e) => onDropTo(e, c.path)}
                 style={dropTarget === c.path ? { background: "var(--sel)", outline: "2px solid var(--accent)" } : undefined}
               >
-                {i === 0 ? "🏠 " : "📁 "}
+                {i === 0 ? MacIcons.houseSmall : <FileIcon kind="folder" size={15} />}
                 {c.label}
               </button>
             </span>
@@ -1070,7 +1136,7 @@ export function App() {
               <button
                 type="button"
                 className="chk"
-                aria-label="全選"
+                aria-label={t("selectAll")}
                 onClick={toggleAll}
                 style={
                   allSelected
@@ -1078,11 +1144,11 @@ export function App() {
                     : undefined
                 }
               >
-                {allSelected ? "✓" : ""}
+                {allSelected ? MacIcons.checkmark : ""}
               </button>
-              名稱
+              {t("name")}
             </label>
-            <span className="c-kind">種類</span>
+            <span className="c-kind">{t("kind")}</span>
           </div>
         )}
 
@@ -1090,36 +1156,28 @@ export function App() {
         {dirQuery.isPending ? (
           <div className="list">
             <div className="empty" style={{ display: "block" }}>
-              載入中…
+              {t("loading")}
             </div>
           </div>
         ) : dirQuery.isError ? (
           <div className="list-error">
-            <div>讀取失敗：{errText(dirQuery.error)}</div>
+            <div>{t("loadFailed", { msg: errText(dirQuery.error) })}</div>
             <button type="button" className="btn" onClick={() => void dirQuery.refetch()}>
-              重試
+              {t("retry")}
             </button>
           </div>
         ) : (
           <>
-            <div
-              className={`list${view === "grid" ? " grid" : ""}`}
-              onContextMenu={(e) => {
-                if ((e.target as HTMLElement).closest(".row")) return;
-                e.preventDefault();
-                openCtx(e.clientX, e.clientY, null);
-              }}
-            >
+            <div className={`list${view === "grid" ? " grid" : ""}`}>
               {visible.map((entry, idx) => {
                 const p = joinPath(dirPath, entry.name);
                 const sel = isSel(p);
                 const isFolder = entry.type === "folder";
                 const meta = isFolder
-                  ? `${entry.childCount} 個項目`
+                  ? t("folderItems", { count: entry.childCount })
                   : entry.size
                     ? fmtSize(entry.size)
-                    : kindOf(entry);
-                let lpTimer: ReturnType<typeof setTimeout> | null = null;
+                    : kindOf(entry, lang);
                 return (
                   <div
                     key={entry.name}
@@ -1135,7 +1193,7 @@ export function App() {
                     onDrop={isFolder ? (e) => onDropTo(e, p) : undefined}
                     onClick={(e) => {
                       const t = e.target as HTMLElement;
-                      if (t.closest(".chk") || t.closest(".dots") || t.closest(".main")) return;
+                      if (t.closest(".chk") || t.closest(".main")) return;
                       if (e.ctrlKey || e.metaKey) {
                         toggleSel(p, idx);
                       } else {
@@ -1145,36 +1203,19 @@ export function App() {
                       }
                     }}
                     onDoubleClick={() => openEntry(entry)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      if (!sel) setSelected([p]);
-                      openCtx(e.clientX, e.clientY, p);
-                    }}
-                    onTouchStart={() => {
-                      lpTimer = setTimeout(() => {
-                        if (!isSel(p)) setSelected([p]);
-                        openCtx(window.innerWidth / 2 - 90, window.innerHeight / 2 - 120, p);
-                      }, 550);
-                    }}
-                    onTouchEnd={() => {
-                      if (lpTimer) clearTimeout(lpTimer);
-                    }}
-                    onTouchMove={() => {
-                      if (lpTimer) clearTimeout(lpTimer);
-                    }}
                   >
                     <button
                       type="button"
                       className="chk"
-                      aria-label={`選取 ${entry.name}`}
+                      aria-label={t("selectItem", { name: entry.name })}
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleSel(p, idx);
                       }}
                     >
-                      {sel ? "✓" : ""}
+                      {sel ? MacIcons.checkmark : ""}
                     </button>
-                    <span className="icon">{iconFor(entry.name, entry.type)}</span>
+                    <span className="icon"><FileIcon kind={iconKindFor(entry.name, entry.type)} size={26} /></span>
                     <button
                       type="button"
                       className="main"
@@ -1198,116 +1239,64 @@ export function App() {
                         {view === "list" && <span className="meta">{meta}</span>}
                       </span>
                     </button>
-                    <span className="kind">{kindOf(entry)}</span>
-                    {isFolder && <span className="chev">›</span>}
-                    <button
-                      type="button"
-                      className="dots"
-                      aria-label={`${entry.name} 的選單`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!sel) setSelected([p]);
-                        const r = e.currentTarget.getBoundingClientRect();
-                        openCtx(r.left - 140, r.bottom + 4, p);
-                      }}
-                    >
-                      ⋯
-                    </button>
+                    <span className="kind">{kindOf(entry, lang)}</span>
+                    {isFolder && <span className="chev">{MacIcons.chevronRight}</span>}
                   </div>
                 );
               })}
             </div>
             {visible.length === 0 && (
               <div className="empty" style={{ display: "block" }}>
-                {entries.length ? "沒有符合的項目" : "（空的）"}
+                {entries.length ? t("noMatch") : t("emptyFolder")}
               </div>
             )}
           </>
         )}
 
         <div className="statusbar">
-          {entries.length} 個項目
-          {selected.length ? ` · 已選 ${selected.length} 個` : ""}
-          {clipboard ? ` · 剪貼簿 ${clipboard.paths.length} 個` : ""}
+          {t("itemsCount", { count: entries.length })}
+          {selected.length ? t("selectedSuffix", { count: selected.length }) : ""}
+          {clipboard ? t("clipboardSuffix", { count: clipboard.paths.length }) : ""}
           {backStack.length > 0 && (
             <>
               {" · "}
-              <button type="button" onClick={goBack} style={{ background: "none", border: "none", color: "var(--accent-deep)", fontWeight: 600, padding: "4px 6px" }}>
-                ← 上一頁
+              <button type="button" onClick={goBack} style={{ background: "none", border: "none", color: "var(--accent-deep)", fontWeight: 600, padding: "4px 6px", display: "inline-flex", alignItems: "center", gap: 2 }}>
+                {MacIcons.chevronLeft}
+                {t("prevPage")}
               </button>
             </>
           )}
           {fwdStack.length > 0 && (
-            <button type="button" onClick={goFwd} style={{ background: "none", border: "none", color: "var(--accent-deep)", fontWeight: 600, padding: "4px 6px" }}>
-              下一頁 →
+            <button type="button" onClick={goFwd} style={{ background: "none", border: "none", color: "var(--accent-deep)", fontWeight: 600, padding: "4px 6px", display: "inline-flex", alignItems: "center", gap: 2 }}>
+              {t("nextPage")}
+              {MacIcons.chevronRight}
             </button>
           )}
           {dirPath !== "" && (
             <button
               type="button"
               onClick={() => navigate(parentPath(dirPath))}
-              style={{ background: "none", border: "none", color: "var(--accent-deep)", fontWeight: 600, padding: "4px 6px" }}
+              style={{ background: "none", border: "none", color: "var(--accent-deep)", fontWeight: 600, padding: "4px 6px", display: "inline-flex", alignItems: "center", gap: 2 }}
             >
-              ↑ 上層
+              {MacIcons.arrowUp}
+              {t("upLevel")}
             </button>
           )}
         </div>
       </div>
 
-      <div className={`dropveil${veil ? " show" : ""}`}>放開上傳</div>
+      <div className={`dropveil${veil ? " show" : ""}`}>{t("dropToUpload")}</div>
       <input
         type="file"
         multiple
         hidden
         ref={fileInputRef}
-        aria-label="上傳檔案"
+        aria-label={t("uploadFile")}
         onChange={(e) => {
           if (e.target.files) void handleFiles(e.target.files, dirPath);
           e.target.value = "";
         }}
       />
-
-      {/* ── context menu ── */}
-      {ctxMenu && (
-        <>
-          <div
-            style={{ position: "fixed", inset: 0, zIndex: 59 }}
-            onClick={() => setCtxMenu(null)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setCtxMenu(null);
-            }}
-          />
-          <div
-            className="ctx"
-            role="menu"
-            style={{
-              left: Math.max(6, Math.min(ctxMenu.x, window.innerWidth - 204)),
-              top: Math.max(6, Math.min(ctxMenu.y, window.innerHeight - ctxItems().length * 42 - 20)),
-            }}
-          >
-            {ctxItems().map((item, i) =>
-              item.sep ? (
-                <hr key={i} />
-              ) : (
-                <button
-                  key={i}
-                  type="button"
-                  className={item.danger ? "danger" : ""}
-                  disabled={item.disabled}
-                  onClick={() => {
-                    setCtxMenu(null);
-                    item.fn?.();
-                  }}
-                >
-                  <span>{item.label}</span>
-                  {item.k && <span className="k">{item.k}</span>}
-                </button>
-              ),
-            )}
-          </div>
-        </>
-      )}
 
       {/* ── move / copy destination picker ── */}
       {movePicker && (
@@ -1318,31 +1307,32 @@ export function App() {
             <h3>
               {movePicker.paths.length === 1
                 ? baseName(movePicker.paths[0] ?? "")
-                : `${movePicker.paths.length} 個項目`}
+                : t("itemsCount", { count: movePicker.paths.length })}
             </h3>
-            <p>{movePicker.mode === "copy" ? "複製到…" : "移到…"}</p>
-            <p>點資料夾可以進到下一層，深層目錄也選得到。</p>
+            <p>{movePicker.mode === "copy" ? t("pickerCopyTitle") : t("pickerMoveTitle")}</p>
+            <p>{t("pickerHint")}</p>
             <div className="picker-path">
-              <span className="picker-cur">{displayPath(pickerDir)}</span>
+              <span className="picker-cur">{displayPath(pickerDir, lang)}</span>
               {pickerDir !== "" && (
                 <button
                   type="button"
                   className="picker-up"
                   onClick={() => setPickerDir(parentPath(pickerDir))}
                 >
-                  ↑ 上層
+                  {MacIcons.arrowUp}
+                  {t("pickerUp")}
                 </button>
               )}
             </div>
             <div className="opts">
-              {pickerQuery.isPending && <p style={{ padding: "8px 6px" }}>載入中…</p>}
+              {pickerQuery.isPending && <p style={{ padding: "8px 6px" }}>{t("loading")}</p>}
               {pickerQuery.isError && (
-                <p style={{ padding: "8px 6px" }}>讀取失敗：{errText(pickerQuery.error)}</p>
+                <p style={{ padding: "8px 6px" }}>{t("loadFailed", { msg: errText(pickerQuery.error) })}</p>
               )}
               {(pickerQuery.data?.entries ?? [])
                 .filter((en) => en.type === "folder")
                 .filter((en) => !movePicker.paths.includes(joinPath(pickerDir, en.name)))
-                .sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"))
+                .sort((a, b) => a.name.localeCompare(b.name, localeOf(lang)))
                 .map((en) => {
                   const childPath = joinPath(pickerDir, en.name);
                   return (
@@ -1350,24 +1340,24 @@ export function App() {
                       <button
                         type="button"
                         className="picker-enter"
-                        aria-label={`進入 ${en.name}`}
+                        aria-label={t("pickerEnter", { name: en.name })}
                         onClick={() => setPickerDir(childPath)}
                       >
-                        <span>📁</span>
+                        <span className="picker-ic"><FileIcon kind="folder" size={21} /></span>
                         <span className="picker-name">{en.name}</span>
-                        <span className="picker-chev">›</span>
+                        <span className="picker-chev">{MacIcons.chevronRight}</span>
                       </button>
                     </div>
                   );
                 })}
               {pickerQuery.data &&
                 pickerQuery.data.entries.filter((en) => en.type === "folder").length === 0 && (
-                  <p style={{ padding: "8px 6px" }}>這一層沒有子資料夾，可以直接按下面的按鈕選這一層。</p>
+                  <p style={{ padding: "8px 6px" }}>{t("pickerNoSub")}</p>
                 )}
             </div>
             <div className="sheet-actions">
               <button type="button" className="btn-ghost" onClick={() => setMovePicker(null)}>
-                取消
+                {t("cancel")}
               </button>
               <button
                 type="button"
@@ -1382,11 +1372,11 @@ export function App() {
                   doMoveOrCopy(picker.paths, pickerDir, picker.mode, picker.mode === "copy");
                 }}
               >
-                {movePicker.mode === "copy" ? "複製到這裡" : "移到這裡"}
+                {movePicker.mode === "copy" ? t("copyHere") : t("moveHere")}
               </button>
             </div>
             {movePicker.mode === "move" && pickerDir === dirPath && (
-              <p style={{ paddingTop: 8 }}>已經在這個資料夾了，選別層吧。</p>
+              <p style={{ paddingTop: 8 }}>{t("pickerAlreadyHere")}</p>
             )}
           </div>
         </div>
@@ -1405,14 +1395,14 @@ export function App() {
           }}
         >
           <form className="sheet" onSubmit={submitForm}>
-            <h3>{form.mode === "create" ? "新增" : "重新命名"}</h3>
+            <h3>{form.mode === "create" ? t("createTitle") : t("renameTitle")}</h3>
             <p>
               {form.mode === "rename"
-                ? displayPath(form.target)
-                : `建立在 ${displayPath(dirPath)}`}
+                ? displayPath(form.target, lang)
+                : t("createIn", { path: displayPath(dirPath, lang) })}
             </p>
             {form.mode === "create" && (
-              <div className="kind-toggle" role="group" aria-label="新增類型">
+              <div className="kind-toggle" role="group" aria-label={t("createType")}>
                 <button
                   type="button"
                   className={form.kind === "folder" ? "on" : ""}
@@ -1422,7 +1412,7 @@ export function App() {
                     setFormError("");
                   }}
                 >
-                  📁 資料夾
+                  <FileIcon kind="folder" size={19} /> {t("folder")}
                 </button>
                 <button
                   type="button"
@@ -1433,7 +1423,7 @@ export function App() {
                     setFormError("");
                   }}
                 >
-                  📄 檔案
+                  <FileIcon kind="file" size={19} /> {t("file")}
                 </button>
               </div>
             )}
@@ -1442,14 +1432,14 @@ export function App() {
               type="text"
               className="dialog-input"
               autoComplete="off"
-              aria-label="名稱"
+              aria-label={t("name")}
               autoFocus
               placeholder={
                 form.mode === "create" && form.kind === "folder"
-                  ? "新資料夾名稱"
+                  ? t("newFolderPlaceholder")
                   : form.mode === "create"
-                    ? "新檔案名稱"
-                    : "名稱"
+                    ? t("newFilePlaceholder")
+                    : t("namePlaceholder")
               }
               value={formName}
               onChange={(e) => {
@@ -1460,7 +1450,7 @@ export function App() {
             {form.mode === "create" && form.kind === "file" && (
               <>
                 <div className="ext-row">
-                  <label htmlFor="createExtInput">副檔名</label>
+                  <label htmlFor="createExtInput">{t("ext")}</label>
                   <input
                     id="createExtInput"
                     type="text"
@@ -1490,12 +1480,11 @@ export function App() {
                   </span>
                 </div>
                 <p className="ext-hint">
-                  副檔名可以自己改，例如 .csv、.html；也可以直接在名稱裡打完整副檔名。
+                  {t("extHint")}
                 </p>
                 {formName.trim() !== "" && (
                   <p className="final-name">
-                    將建立：
-                    {composedFileName(formName, formExt) ?? "（副檔名不合法）"}
+                    {t("willCreate", { name: composedFileName(formName, formExt) ?? t("extInvalidInline") })}
                   </p>
                 )}
               </>
@@ -1511,10 +1500,10 @@ export function App() {
                   setFormError("");
                 }}
               >
-                取消
+                {t("cancel")}
               </button>
               <button type="submit" className="btn-edit">
-                {form.mode === "rename" ? "儲存" : "建立"}
+                {form.mode === "rename" ? t("save") : t("create")}
               </button>
             </div>
           </form>
@@ -1530,54 +1519,18 @@ export function App() {
             <h3>
               {deleteTargets.length === 1
                 ? baseName(deleteTargets[0] ?? "")
-                : `刪除 ${deleteTargets.length} 個項目`}
+                : t("deleteItems", { count: deleteTargets.length })}
             </h3>
             {deleteTargets.length > 1 && (
               <div className="names">{deleteTargets.map((p) => baseName(p)).join("、")}</div>
             )}
-            <p>確定刪除？（會先移到回收筒，可以復原）</p>
+            <p>{t("deleteConfirm")}</p>
             <div className="sheet-actions">
               <button type="button" className="btn-ghost" onClick={() => setDeleteTargets(null)}>
-                取消
+                {t("cancel")}
               </button>
               <button type="button" className="btn-danger" onClick={confirmDelete}>
-                刪除
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── validation results (from menus) ── */}
-      {validateState && (
-        <div className="overlay" onClick={(e) => {
-          if (e.target === e.currentTarget) setValidateState(null);
-        }}>
-          <div className="sheet">
-            <h3>{baseName(validateState.path)}</h3>
-            <p>{displayPath(validateState.path)}</p>
-            {!validateState.isText ? (
-              <p style={{ color: "var(--danger)" }}>這個檔案不是文字檔，無法驗證。</p>
-            ) : validateState.issues.length === 0 ? (
-              <div className="validate-ok">✓ 驗證通過，沒有問題</div>
-            ) : (
-              <div className="opts">
-                <div className="issues">
-                  {validateState.issues.map((issue, i) => (
-                    <div key={i} className="issue">
-                      <span className={`sev ${issue.severity}`}>
-                        {issue.severity === "error" ? "錯誤" : issue.severity === "warning" ? "警告" : "提示"}
-                      </span>
-                      <span className="imsg">{issue.message}</span>
-                      <span className="iline">第 {issue.line} 行</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="sheet-actions">
-              <button type="button" className="btn-ghost" onClick={() => setValidateState(null)}>
-                關閉
+                {t("delete")}
               </button>
             </div>
           </div>
@@ -1606,6 +1559,7 @@ export function App() {
         />
       )}
       {logOpen && <LogPanel onClose={() => setLogOpen(false)} />}
+      {trashOpen && <TrashPanel onClose={() => setTrashOpen(false)} />}
 
       {/* ── toast ── */}
       {toast && (
@@ -1613,7 +1567,7 @@ export function App() {
           <span>{toast.text}</span>
           {toast.undo && (
             <button type="button" onClick={doUndo}>
-              復原
+              {t("undo")}
             </button>
           )}
         </div>

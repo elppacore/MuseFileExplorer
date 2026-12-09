@@ -229,7 +229,7 @@ export const Actions = {
     }),
     privileged: [FsContracts.trashEntries],
     async handler(ctx, args) {
-      const detail = `刪除 ${args.paths.length} 個項目（移到回收筒）`;
+      const detail = `刪除 ${args.paths.length} 個項目（移到垃圾桶）`;
       return logged(ctx, "delete", args.paths[0] ?? "", detail, () =>
         ctx.executePrivileged(FsContracts.trashEntries, { paths: args.paths }),
       );
@@ -252,6 +252,55 @@ export const Actions = {
       for (const item of args.items) checkName(item.name);
       return logged(ctx, "restore", "", `還原 ${args.items.length} 個項目`, () =>
         ctx.executePrivileged(FsContracts.restoreEntries, args),
+      );
+    },
+  }),
+
+  listTrash: defineAction({
+    description: "Lists the items currently in the trash folder (deleted files/folders) with their original locations and deletion times.",
+    request: z.object({}),
+    response: z.object({
+      items: z.array(
+        z.object({
+          trash: z.string(),
+          name: z.string(),
+          from: z.string(),
+          type: z.enum(["file", "folder"]),
+          size: z.number(),
+          childCount: z.number(),
+          deletedAt: z.string(),
+        }),
+      ),
+    }),
+    privileged: [FsContracts.listTrash],
+    async handler(ctx) {
+      return ctx.executePrivileged(FsContracts.listTrash, {});
+    },
+  }),
+
+  purgeEntries: defineAction({
+    description: "Permanently deletes selected items from the trash folder (not restorable) and logs it.",
+    request: z.object({
+      trashNames: z.array(z.string().min(1).max(300)).min(1).max(200),
+    }),
+    response: z.object({ purged: z.number() }),
+    privileged: [FsContracts.purgeEntries],
+    async handler(ctx, args) {
+      const detail = `永久刪除垃圾桶中 ${args.trashNames.length} 個項目`;
+      return logged(ctx, "purge", "", detail, () =>
+        ctx.executePrivileged(FsContracts.purgeEntries, args),
+      );
+    },
+  }),
+
+  emptyTrash: defineAction({
+    description: "Permanently deletes every item in the trash folder (not restorable) and logs it.",
+    request: z.object({}),
+    response: z.object({ purged: z.number() }),
+    privileged: [FsContracts.emptyTrash],
+    async handler(ctx) {
+      return logged(ctx, "purge", "", "清空垃圾桶", () =>
+        ctx.executePrivileged(FsContracts.emptyTrash, {}),
       );
     },
   }),

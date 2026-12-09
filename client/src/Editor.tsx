@@ -10,6 +10,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { useLanguage } from "./i18n";
+import { MacIcons } from "./icons";
 import {
 baseName,
 displayPath,
@@ -26,10 +28,11 @@ const FIELDS = actionFields<typeof Actions>();
 interface EditorProps {
   path: string;
   onClose: () => void;
-  notify: (text: string, undo?: () => void) => void;
+  notify: (text: string, undo?: () => void, redo?: () => void) => void;
 }
 
 export function Editor({ path, onClose, notify }: EditorProps) {
+  const { lang, t } = useLanguage();
   const name = baseName(path);
   const isMd = isMarkdownName(name);
   const queryClient = useQueryClient();
@@ -101,7 +104,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
 
   const saveMutation = useMutation({
     mutationFn: (text: string) => api.saveFile({ path, content: text }),
-    onError: (e) => notify(`儲存失敗：${errText(e)}`),
+    onError: (e) => notify(t("failSave", { msg: errText(e) })),
   });
 
   const doSave = (closeAfter: boolean) => {
@@ -117,16 +120,29 @@ export function Editor({ path, onClose, notify }: EditorProps) {
         setIssues(res.issues);
         setLintChecked(true);
         invalidate();
-        notify(`已儲存 ${name}`, () => {
-          void api
-            .saveFile({ path, content: prev })
-            .then(() => {
-              setContent(prev);
-              setOriginal(prev);
-              invalidate();
-            })
-            .catch((e) => notify(`復原失敗：${errText(e)}`));
-        });
+        notify(
+          t("savedFile", { name }),
+          () => {
+            void api
+              .saveFile({ path, content: prev })
+              .then(() => {
+                setContent(prev);
+                setOriginal(prev);
+                invalidate();
+              })
+              .catch((e) => notify(t("failUndo", { msg: errText(e) })));
+          },
+          () => {
+            void api
+              .saveFile({ path, content: next })
+              .then(() => {
+                setContent(next);
+                setOriginal(next);
+                invalidate();
+              })
+              .catch((e) => notify(t("failRedo", { msg: errText(e) })));
+          },
+        );
         if (closeAfter) onClose();
       },
     });
@@ -190,7 +206,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
     const total = v.split(findText).length - 1;
     let idx = v.indexOf(findText, fromPos);
     if (idx < 0) idx = v.indexOf(findText, 0);
-    setFindCount(total ? `共 ${total} 處` : "找不到");
+    setFindCount(total ? t("findTotal", { count: total }) : t("notFound"));
     if (idx > -1) {
       ta.focus();
       ta.selectionStart = idx;
@@ -273,7 +289,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
     return (
       <div className="overlay fullpage">
         <div className="page">
-          <div className="empty">載入中…</div>
+          <div className="empty">{t("loading")}</div>
         </div>
       </div>
     );
@@ -285,18 +301,18 @@ export function Editor({ path, onClose, notify }: EditorProps) {
         <div className="page">
           <div className="page-head">
             <h3>{name}</h3>
-            <p>{displayPath(path)}</p>
+            <p>{displayPath(path, lang)}</p>
           </div>
           <div className="page-body">
             <div className="empty">
               {fileQuery.isError
-                ? `讀取失敗：${errText(fileQuery.error)}`
-                : "這個檔案太大或不是文字檔，不能編輯。"}
+                ? t("loadFailed", { msg: errText(fileQuery.error) })
+                : t("tooLargeOrNotText")}
             </div>
           </div>
           <div className="page-foot">
             <button type="button" className="btn-ghost" onClick={onClose}>
-              關閉
+              {t("close")}
             </button>
           </div>
         </div>
@@ -306,28 +322,28 @@ export function Editor({ path, onClose, notify }: EditorProps) {
 
   return (
     <div className="overlay fullpage">
-      <div className="page" role="dialog" aria-modal="true" aria-label="文字編輯器">
+      <div className="page" role="dialog" aria-modal="true" aria-label={t("editor")}>
         <div className="editor-head">
           <div style={{ minWidth: 0 }}>
             <h3>
               <span>{name}</span>
-              <span className={`dirty-dot${dirty ? " on" : ""}`} title="尚未儲存" />
+              <span className={`dirty-dot${dirty ? " on" : ""}`} title={t("unsavedDot")} />
             </h3>
             <p>{displayPath(path)}</p>
           </div>
           <button
             type="button"
             className="editor-close"
-            aria-label="關閉編輯器"
+            aria-label={t("editorClose")}
             onClick={tryClose}
           >
-            ✕
+            {MacIcons.xmark}
           </button>
         </div>
 
         {discardOpen && (
-          <div className="discard-bar show" role="alertdialog" aria-label="尚未儲存的修改">
-            <span>有尚未儲存的修改，要儲存嗎？</span>
+          <div className="discard-bar show" role="alertdialog" aria-label={t("unsavedDialog")}>
+            <span>{t("unsavedPrompt")}</span>
             <button
               type="button"
               className="save-close"
@@ -336,20 +352,20 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 doSave(true);
               }}
             >
-              儲存
+              {t("save")}
             </button>
             <button type="button" className="danger" onClick={onClose}>
-              不儲存
+              {t("discard")}
             </button>
             <button type="button" onClick={() => setDiscardOpen(false)}>
-              取消
+              {t("cancel")}
             </button>
           </div>
         )}
 
         <div className="editor-toolbar">
           <button type="button" className="etbtn" onClick={tryClose}>
-            關閉
+            {t("close")}
           </button>
           <button
             type="button"
@@ -357,7 +373,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
             disabled={!dirty || saveMutation.isPending}
             onClick={() => doSave(false)}
           >
-            儲存
+            {t("save")}
           </button>
           {isMd && (
             <button
@@ -373,20 +389,20 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 }
               }}
             >
-              {preview ? "編輯" : "預覽"}
+              {preview ? t("edit") : t("preview")}
             </button>
           )}
           <button
             type="button"
             className="etbtn editor-menu-btn"
-            aria-label="選單"
+            aria-label={t("menu")}
             aria-haspopup="true"
             aria-expanded={menuOpen}
-            title="選單"
+            title={t("menu")}
             ref={menuBtnRef}
             onClick={toggleMenu}
           >
-            ☰
+            {MacIcons.menu}
           </button>
         </div>
 
@@ -402,7 +418,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
             className="editor-menu show"
             style={{ top: menuPos.top, left: menuPos.left }}
             role="menu"
-            aria-label="編輯選項"
+            aria-label={t("editorOptions")}
           >
             <button
               type="button"
@@ -413,7 +429,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 setFindOpen((v) => !v);
               }}
             >
-              尋找
+              {t("find")}
             </button>
             <button
               type="button"
@@ -423,7 +439,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 setMenuOpen(false);
               }}
             >
-              自動換行<span className="menu-check" aria-hidden="true">✓</span>
+              {t("wrap")}<span className="menu-check" aria-hidden="true">{MacIcons.checkmark}</span>
             </button>
             <button
               type="button"
@@ -433,10 +449,10 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 setMenuOpen(false);
               }}
             >
-              行號<span className="menu-check" aria-hidden="true">✓</span>
+              {t("lineNumbers")}<span className="menu-check" aria-hidden="true">{MacIcons.checkmark}</span>
             </button>
             <button type="button" className="editor-menu-item" onClick={runValidateNow}>
-              驗證
+              {t("validate")}
             </button>
             <button
               type="button"
@@ -444,10 +460,10 @@ export function Editor({ path, onClose, notify }: EditorProps) {
               onClick={() => {
                 setMenuOpen(false);
                 downloadText(name, content);
-                notify(`已下載 ${name}（目前編輯內容）`);
+                notify(t("downloadedEdited", { name }));
               }}
             >
-              下載
+              {t("download")}
             </button>
           </div>
         )}
@@ -456,8 +472,8 @@ export function Editor({ path, onClose, notify }: EditorProps) {
           <div className="findbar show">
             <input
               type="text"
-              placeholder="尋找文字…"
-              aria-label="尋找文字"
+              placeholder={t("findPlaceholder")}
+              aria-label={t("findText")}
               value={findText}
               autoFocus
               onChange={(e) => {
@@ -473,8 +489,8 @@ export function Editor({ path, onClose, notify }: EditorProps) {
             />
             <input
               type="text"
-              placeholder="取代為…"
-              aria-label="取代為"
+              placeholder={t("replacePlaceholder")}
+              aria-label={t("replaceWith")}
               value={replaceText}
               onChange={(e) => setReplaceText(e.target.value)}
             />
@@ -483,7 +499,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
               className="etbtn"
               onClick={() => findNeedle(taRef.current?.selectionEnd ?? 0)}
             >
-              下一個
+              {t("next")}
             </button>
             <button
               type="button"
@@ -507,7 +523,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 });
               }}
             >
-              取代
+              {t("replace")}
             </button>
             <button
               type="button"
@@ -516,24 +532,24 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                 if (!findText) return;
                 const n = content.split(findText).length - 1;
                 if (!n) {
-                  setFindCount("找不到");
+                  setFindCount(t("notFound"));
                   return;
                 }
                 setContent(content.split(findText).join(replaceText));
-                setFindCount(`已取代 ${n} 處`);
-                notify(`已取代 ${n} 處`);
+                setFindCount(t("replacedCount", { count: n }));
+                notify(t("replacedCount", { count: n }));
               }}
             >
-              全部取代
+              {t("replaceAll")}
             </button>
             <span>{findCount}</span>
             <button
               type="button"
               className="etbtn"
-              aria-label="關閉尋找"
+              aria-label={t("closeFind")}
               onClick={() => setFindOpen(false)}
             >
-              ✕
+              {MacIcons.xmark}
             </button>
           </div>
         )}
@@ -554,8 +570,8 @@ export function Editor({ path, onClose, notify }: EditorProps) {
               className={wrap ? "wrap" : ""}
               wrap="soft"
               spellCheck={false}
-              aria-label="檔案內容編輯區"
-              placeholder="在這裡輸入內容…"
+              aria-label={t("contentArea")}
+              placeholder={t("contentPlaceholder")}
               ref={taRef}
               value={content}
               onChange={(e) => {
@@ -577,7 +593,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
               <div
                 className="mdview"
                 dangerouslySetInnerHTML={{
-                  __html: renderMarkdown(content) || "<p style=\"color:var(--muted)\">（空白）</p>",
+                  __html: renderMarkdown(content) || `<p style="color:var(--muted)">${t("emptyContent")}</p>`,
                 }}
               />
             ) : (
@@ -589,7 +605,7 @@ export function Editor({ path, onClose, notify }: EditorProps) {
         {issuesOpen && (
           <div className="issues-panel">
             {issues.length === 0 ? (
-              <div className="validate-ok">✓ 驗證通過，沒有問題</div>
+              <div className="validate-ok">{MacIcons.checkmarkBig}{t("validateOkFull")}</div>
             ) : (
               <div className="issues">
                 {issues.map((issue, i) => (
@@ -600,10 +616,10 @@ export function Editor({ path, onClose, notify }: EditorProps) {
                     onClick={() => jumpToLine(issue.line)}
                   >
                     <span className={`sev ${issue.severity}`}>
-                      {issue.severity === "error" ? "錯誤" : issue.severity === "warning" ? "警告" : "提示"}
+                      {issue.severity === "error" ? t("sevError") : issue.severity === "warning" ? t("sevWarning") : t("sevInfo")}
                     </span>
                     <span className="imsg">{issue.message}</span>
-                    <span className="iline">第 {issue.line} 行</span>
+                    <span className="iline">{t("lineLabel", { line: issue.line })}</span>
                   </button>
                 ))}
               </div>
@@ -615,24 +631,24 @@ export function Editor({ path, onClose, notify }: EditorProps) {
           <span>
             Ln {cursor.ln}, Col {cursor.col}
           </span>
-          <span>{lineCount} 行</span>
-          <span>{charCount} 字元</span>
-          <span>{wordCount} 詞</span>
+          <span>{t("linesUnit", { count: lineCount })}</span>
+          <span>{t("charsUnit", { count: charCount })}</span>
+          <span>{t("wordsUnit", { count: wordCount })}</span>
           <span>{fmtSize(byteSize)}</span>
           <button
             type="button"
             className={`lint-chip${errorCount ? " has-errors" : warningCount ? " has-warnings" : ""}`}
             onClick={() => setIssuesOpen((v) => !v)}
-            aria-label="驗證結果"
+            aria-label={t("validateResult")}
           >
             {!lintChecked
-              ? "檢查中…"
+              ? t("checking")
               : issues.length === 0
-                ? "✓ 驗證通過"
-                : `⚠ ${issues.length} 個問題`}
+                ? <>{MacIcons.checkmark}{t("validateOk")}</>
+                : <>{MacIcons.warning}{t("validateIssues", { count: issues.length })}</>}
           </button>
           <span className={`save-state${dirty ? " dirty" : ""}`}>
-            {dirty ? "● 尚未儲存" : "✓ 已儲存"}
+            {dirty ? <>{MacIcons.dot}{t("unsavedState")}</> : <>{MacIcons.checkmark}{t("savedState")}</>}
           </span>
         </div>
       </div>

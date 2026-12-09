@@ -104,4 +104,33 @@ export const FsContracts = definePrivilegedContracts({
     response: z.object({ name: z.string(), size: z.number() }),
     timeoutMs: 60000,
   },
+  listTrash: {
+    request: z.object({}),
+    response: z.object({
+      items: z.array(
+        z.object({
+          trash: z.string(),
+          name: z.string(),
+          from: z.string(),
+          type: z.enum(["file", "folder"]),
+          size: z.number(),
+          childCount: z.number(),
+          deletedAt: z.string(),
+        }),
+      ),
+    }),
+    timeoutMs: 30000,
+  },
+  purgeEntries: {
+    request: z.object({
+      trashNames: z.array(z.string().min(1).max(300)).min(1).max(200),
+    }),
+    response: z.object({ purged: z.number() }),
+    timeoutMs: 120000,
+  },
+  emptyTrash: {
+    request: z.object({}),
+    response: z.object({ purged: z.number() }),
+    timeoutMs: 120000,
+  },
 });
